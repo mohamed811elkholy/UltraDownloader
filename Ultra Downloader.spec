@@ -9,7 +9,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('ultra.ico', '.'), ('bin', 'bin')],
+    datas=[('ultra.ico', '.'), ('fonts', 'fonts'), ('bin', 'bin')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

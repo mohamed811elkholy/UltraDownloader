@@ -18,7 +18,8 @@ get=prefs.value
 ar=get('lang','ar')=='ar'
 def t(a,b):return a if ar else b
 app.setLayoutDirection(Qt.RightToLeft if ar else Qt.LeftToRight)
-app.setFont(QFont('Segoe UI',10))
+import appearance as style
+style.typography(app,ROOT,ar)
 icon=QIcon(str(ROOT/'ultra.ico'))
 app.setWindowIcon(icon)
 def row(layout,*widgets):
@@ -28,14 +29,15 @@ def row(layout,*widgets):
         if isinstance(w,str):w=QLabel(w)
         h.addWidget(w)
     return h
-def button(label,fn,main=False):
-    w=QPushButton(label)
+def button(label,fn,main=False,glyph=None):
+    w=QPushButton(('  ' if glyph is not None else '')+label)
+    if glyph is not None:w.setProperty('glyph',glyph)
     w.clicked.connect(lambda:fn())
     w.setObjectName('primary' if main else 'btn')
     w.setCursor(Qt.PointingHandCursor)
     return w
 def combo(values):
-    w=QComboBox()
+    w=style.Picker()
     w.addItems(values)
     return w
 def spin(maximum,value=0):
@@ -79,21 +81,23 @@ class Window(QMainWindow):
         h.setContentsMargins(0,0,0,0)
         panel=QFrame()
         panel.setObjectName('panel')
-        panel.setFixedWidth(213)
+        panel.setFixedWidth(230)
         nav=QVBoxLayout(panel)
         nav.setContentsMargins(14,28,14,20)
         logo=QLabel()
-        logo.setPixmap(icon.pixmap(54,54))
-        nav.addWidget(logo)
-        nav.addWidget(QLabel('<h2>Ultra Downloader</h2>'))
-        nav.addSpacing(23)
+        logo.setPixmap(icon.pixmap(42,42))
+        brand=QLabel('Ultra Downloader')
+        brand.setStyleSheet('font:600 16px "Segoe UI"')
+        row(nav,logo,brand)
+        nav.addSpacing(32)
         h.addWidget(panel)
         self.stack=QStackedWidget()
         h.addWidget(self.stack,1)
         self.nav=[]
         pages=[]
-        for idx,(name,symbol) in enumerate(zip([t('تحميل جديد','New download'),t('قائمة التحميل','Queue'),t('السجل','History'),t('الإعدادات','Settings')],['↓','≡','◷','⚙'])):
-            b=button(symbol+'    '+name,lambda n=idx:self.page(n))
+        for idx,name in enumerate([t('تحميل جديد','New download'),t('قائمة التحميل','Queue'),t('السجل','History'),t('الإعدادات','Settings')]):
+            b=button('  '+name,lambda n=idx:self.page(n),glyph=idx)
+            b.setObjectName('nav')
             b.setCheckable(True)
             nav.addWidget(b)
             self.nav.append(b)
@@ -101,45 +105,83 @@ class Window(QMainWindow):
             v=QVBoxLayout(frame)
             v.setContentsMargins(26,19,26,20)
             v.setSpacing(12)
-            v.addWidget(QLabel('<h1>'+name+'</h1>'))
+            v.addWidget(style.label(name,'heading'))
             pages.append(v)
-            self.stack.addWidget(frame)
+            if idx in (0,3):
+                area=QScrollArea()
+                area.setWidgetResizable(True)
+                area.setWidget(frame)
+                self.stack.addWidget(area)
+            else:self.stack.addWidget(frame)
         nav.addStretch()
         self.count=QLabel()
         nav.addWidget(self.count)
-        nav.addWidget(QLabel('v1.0.0   •   Windows x64'))
+        nav.addWidget(style.label('v1.1.0    •    Windows x64'))
         v,q,hist,s=pages
+        source=style.card(v)
         self.urls=QPlainTextEdit()
+        self.urls.setObjectName('urls')
         self.urls.setLayoutDirection(Qt.LeftToRight)
-        self.urls.setPlaceholderText(t('ألصق رابطًا أو عدة روابط، كل رابط في سطر','Paste one URL per line'))
-        self.urls.setMaximumHeight(100)
-        v.addWidget(self.urls)
-        row(v,button(t('لصق','Paste'),lambda:self.urls.insertPlainText(app.clipboard().text())),button(t('تحليل أول رابط','Analyze first URL'),self.analyze),button(t('↓  أعلى جودة','↓  Best quality'),lambda:self.add(best=True),True))
+        self.urls.setPlaceholderText(t('ألصق الرابط هنا','Paste a link here'))
+        opt=self.urls.document().defaultTextOption()
+        opt.setTextDirection(Qt.LeftToRight)
+        self.urls.document().setDefaultTextOption(opt)
+        self.urls.setFixedHeight(104)
+        row(source,style.label(t('روابط التحميل','Download links'),'section'),button(t('لصق','Paste'),self.pasteLinks,glyph=4)).setStretch(0,1)
+        source.addWidget(self.urls)
+        row(source,style.label(t('ضع كل رابط في سطر مستقل','Enter one URL per line')),button(t('تحليل أول رابط','Analyze first link'),self.analyze,glyph=5),button(t('تحميل بأعلى جودة','Best quality'),lambda:self.add(best=True),True,0)).setStretch(0,1)
+        preview=style.card(v)
+        self.previewFrame=preview.parentWidget()
+        self.previewFrame.hide()
         self.pic=QLabel()
         self.pic.setFixedSize(125,70)
         self.title=QLabel(t('تفاصيل الوسائط','Media details'))
         self.title.setWordWrap(True)
         self.title.setTextFormat(Qt.PlainText)
         self.title.setMaximumHeight(74)
-        row(v,self.pic,self.title).setStretch(1,1)
+        row(preview,self.pic,self.title).setStretch(1,1)
         self.info=QPlainTextEdit()
         self.info.setReadOnly(True)
         self.info.setLayoutDirection(Qt.LeftToRight)
         self.info.setPlaceholderText('ID    Format    Resolution    FPS    HDR    Video    Audio    Size')
-        v.addWidget(self.info,1)
+        self.info.setFixedHeight(154)
+        preview.addWidget(self.info)
+        self.urls.textChanged.connect(self.previewFrame.hide)
+        custom=style.card(v)
+        self.more=button(t('خيارات إضافية','More options'),lambda:None,glyph=7)
+        self.more.setObjectName('more')
+        self.more.setCheckable(True)
+        row(custom,style.label(t('تخصيص التحميل','Customize download'),'section'),self.more).setStretch(0,1)
         self.fmt=combo(['MKV','MP4','WEBM','MP3','WAV','Photos'])
         self.quality=combo([t('الأفضل','Best'),'4320p','2160p','1440p','1080p','720p','480p','360p'])
+        settings=row(custom,t('الصيغة','Format'),self.fmt,t('الجودة','Quality'),self.quality)
+        settings.setStretch(1,1)
+        settings.setStretch(3,1)
+        advanced=QWidget()
+        details=QVBoxLayout(advanced)
+        details.setContentsMargins(0,6,0,6)
+        custom.addWidget(advanced)
+        advanced.hide()
+        self.more.toggled.connect(advanced.setVisible)
+        self.more.toggled.connect(lambda on:self.more.setIcon(style.symbol(8 if on else 7,'#409b91')))
         self.sub=QCheckBox(t('ترجمة عربية وإنجليزية','AR / EN subtitles'))
         self.thumb=QCheckBox(t('الصورة المصغرة','Thumbnail'))
-        row(v,self.fmt,self.quality,self.sub,self.thumb)
+        row(details,self.sub,self.thumb)
         self.play=QCheckBox(t('قائمة / قناة','Playlist / channel'))
         self.items=edit(t('أرقام مثل 1,3-6 أو فارغ للكل','Items 1,3-6 or blank for all'))
         self.clip=edit('00:00:10-00:01:30')
-        row(v,self.play,self.items,t('مقطع','Clip'),self.clip)
+        row(details,self.play,self.items,t('مقطع','Clip'),self.clip)
         self.when=QDateTimeEdit(QDateTime.currentDateTime())
         self.when.setCalendarPopup(True)
         self.scheduled=QCheckBox(t('جدولة','Schedule'))
-        row(v,self.scheduled,self.when,button(t('إضافة إلى قائمة التحميل','Add to queue'),self.add,True))
+        row(details,self.scheduled,self.when)
+        self.fmt.currentIndexChanged.connect(lambda n:self.quality.setEnabled(n<3))
+        self.pathLabel=style.label('')
+        self.pathLabel.setLayoutDirection(Qt.LeftToRight)
+        self.pathLabel.setTextFormat(Qt.PlainText)
+        self.pathLabel.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        row(custom,button(t('مجلد الحفظ','Save to'),self.folder,glyph=6),self.pathLabel,button(t('إضافة إلى القائمة','Add to queue'),self.add,False,0)).setStretch(1,1)
+        v.addStretch()
         self.views=[]
         for page in [q,hist]:
             search=edit(t('بحث بالعنوان أو الرابط','Search title or URL'))
@@ -154,6 +196,8 @@ class Window(QMainWindow):
             table.setSelectionMode(QAbstractItemView.SingleSelection)
             table.setEditTriggers(QAbstractItemView.NoEditTriggers)
             table.verticalHeader().hide()
+            table.verticalHeader().setDefaultSectionSize(49)
+            table.setShowGrid(False)
             page.addWidget(table)
             row(page,*[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in enumerate([t('إيقاف مؤقت','Pause'),t('استكمال / إعادة','Resume / retry'),t('فتح الملف','Open file'),t('المجلد','Folder'),t('تفاصيل','Details')])])
             self.views.append((table,search,filt))
@@ -162,6 +206,8 @@ class Window(QMainWindow):
         self.dest=edit('')
         self.dest.setText(get('folder',str(Path.home()/'Downloads'/'Ultra')))
         self.dest.setReadOnly(True)
+        self.dest.textChanged.connect(self.showPath)
+        self.showPath(self.dest.text())
         row(s,self.dest,button(t('مجلد الحفظ','Destination'),self.folder))
         self.group=combo([t('مجلد واحد','Single folder'),t('حسب الموقع','By site'),t('حسب القناة','By channel')])
         self.group.setCurrentIndex(int(get('group',1)))
@@ -217,17 +263,14 @@ class Window(QMainWindow):
         self.anim.setEndValue(1.)
         self.anim.start()
     def theme(self):
-        bg,panel,fg,line,accent=('#101522','#1b2335','#eef4ff','#35415a','#365fd7') if self.dark.isChecked() else ('#f2f5fc','#ffffff','#172342','#d8e1f2','#305ad2')
-        self.setStyleSheet(f"""
-        QWidget{{color:{fg}}} QMainWindow,QWidget#centralwidget,QMenu,QStatusBar{{background:{bg}}}
-        QFrame#panel,QHeaderView::section{{background:{panel};padding:6px;border:none}}
-        QLineEdit,QComboBox,QAbstractSpinBox,QPlainTextEdit,QTableWidget,QAbstractItemView{{background:{panel};border:1px solid {line};border-radius:8px;padding:7px;selection-background-color:{accent};selection-color:white;gridline-color:{line}}}
-        QPushButton{{background:{panel};border:1px solid {line};border-radius:9px;padding:10px;font-weight:600}}
-        QPushButton#primary,QPushButton:checked{{background:{accent};color:white}}
-        QPushButton:hover{{background:#4579ea;color:white}}
-        QCheckBox::indicator{{width:17px;height:17px;border:1px solid #8799bf;border-radius:5px;background:{panel}}}
-        QCheckBox::indicator:checked{{background:{accent};border:3px solid #91b6ff;width:13px;height:13px}}
-        """)
+        style.paint(self,ar)
+    def pasteLinks(self):
+        text=app.clipboard().text().strip()
+        if text:self.urls.appendPlainText(text)
+        self.urls.setFocus()
+    def showPath(self,path):
+        self.pathLabel.setText(self.pathLabel.fontMetrics().elidedText(QDir.toNativeSeparators(path),Qt.ElideMiddle,305))
+        self.pathLabel.setToolTip(path)
     def note(self,msg):self.statusBar().showMessage(str(msg),13000)
     def folder(self):
         p=QFileDialog.getExistingDirectory(self,'Ultra Downloader',self.dest.text())
@@ -252,7 +295,7 @@ class Window(QMainWindow):
         u=self.release.text().strip()
         if not valid(u) or not u.startswith('https://'):return self.note('HTTPS URL required')
         prefs.setValue('release',u)
-        self.work(lambda:'Installed 1.0.0 • Latest '+str(requests.get(u,timeout=10).json()['version']))
+        self.work(lambda:'Installed 1.1.0 • Latest '+str(requests.get(u,timeout=10).json()['version']))
     def updateEngine(self):
         p=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','-U'])
         return p.communicate()[0][-350:]
@@ -267,6 +310,7 @@ class Window(QMainWindow):
         if not valid(u):return self.note(t('الرابط غير صالح','Invalid URL'))
         play=self.play.isChecked()
         self.pic.clear()
+        self.previewFrame.show()
         self.title.setText('…')
         self.info.clear()
         self.work(lambda:inspect_url(u,play),'info')
@@ -388,7 +432,7 @@ class Window(QMainWindow):
         except Exception as e:error=str(e)
         self.eventData.emit(('end',i,error))
     def refresh(self,*args):
-        self.count.setText(t('قيد التنفيذ','Running')+f'   {len(self.active)} / {self.limit.value()}')
+        self.count.setText(t('قيد التنفيذ','Running')+f'   {len(self.active)} '+t('من','of')+f' {self.limit.value()}')
         for idx,(table,search,filt) in enumerate(self.views):
             ids=[i for i,j in sorted(self.jobs.items(),reverse=True) if (idx or j['state']!=3) and search.text().lower() in (j['url']+j['title']).lower() and filt.currentIndex() in (0,j['state']+1)]
             if getattr(table,'ids',None)!=ids:
