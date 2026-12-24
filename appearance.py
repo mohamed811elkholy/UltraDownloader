@@ -171,7 +171,7 @@ def paint(win,ar):
     dark=win.dark.isChecked()
     bg,surface,fg,muted,line,tint,accent,primary,hover=(
         ('#111d24','#1b2a32','#eff7f7','#b0c4cc','#384c57','#1c4243','#79dfce','#09736b','#08655f') if dark else
-        ('#f2f6f7','#ffffff','#182f3b','#506872','#d6e3e6','#e2f4ef','#096b63','#08776e','#075c56'))
+        ('#f2f6f7','#ffffff','#182f3b','#3d5866','#d6e3e6','#e2f4ef','#096b63','#08776e','#075c56'))
     pal=QPalette()
     for role,col in [(QPalette.Window,bg),(QPalette.Base,surface),(QPalette.Button,surface),(QPalette.Text,fg),(QPalette.ButtonText,fg),(QPalette.WindowText,fg),(QPalette.PlaceholderText,muted),(QPalette.Highlight,primary),(QPalette.HighlightedText,'white')]:
         pal.setColor(role,QColor(col))
@@ -202,7 +202,7 @@ def paint(win,ar):
         QPushButton#more {{border:none;color:{accent}}}
         QCheckBox::indicator {{width:16px;height:16px;border:1px solid {muted};border-radius:5px;background:{surface}}}
         QCheckBox::indicator:checked {{background:{primary};border:3px solid {accent};width:12px;height:12px}}
-        QScrollArea {{background:transparent;border:none}}
+        QScrollArea,QWidget#page {{background:{bg};border:none}}
         QListView#choices {{background:{surface};border:1px solid {line};border-radius:12px;padding:6px 4px;outline:none}}
         QMenu {{padding:6px;border-radius:8px}}
         QMenu::item {{padding:7px 18px;border-radius:6px}}

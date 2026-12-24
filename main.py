@@ -65,14 +65,19 @@ class Window(QMainWindow):
         self.setWindowTitle('Ultra Downloader')
         self.resize(1110,735)
         self.eventData.connect(self.receive)
-        self.db=sqlite3.connect(DATA/'history.sqlite')
-        self.db.execute('CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, data TEXT)')
         self.jobs={}
-        for i,d in self.db.execute('select * from jobs order by id desc'):
-            j=json.loads(d)
-            if j['state']==1:j['state']=0
-            self.jobs[i]=j
+        self.db=self.openHistory()
+        try:
+            rows=list(self.db.execute('select id,data from jobs order by id desc'))
+        except sqlite3.Error:
+            self.db.close()
+            self.db=self.openHistory(replace=True)
+            rows=[]
+        for i,d in rows:
+            j=normalize_job(d)
+            if j:self.jobs[i]=j
         self.active={}
+        self.analysisSeq=0
         self.polling=False
         self.nextPoll=0
         root=QWidget()
@@ -92,6 +97,9 @@ class Window(QMainWindow):
         nav.addSpacing(32)
         h.addWidget(panel)
         self.stack=QStackedWidget()
+        self.stack.setAutoFillBackground(True)
+        self.navGroup=QButtonGroup(self)
+        self.navGroup.setExclusive(True)
         h.addWidget(self.stack,1)
         self.nav=[]
         pages=[]
@@ -99,9 +107,12 @@ class Window(QMainWindow):
             b=button('  '+name,lambda n=idx:self.page(n),glyph=idx)
             b.setObjectName('nav')
             b.setCheckable(True)
+            self.navGroup.addButton(b,idx)
             nav.addWidget(b)
             self.nav.append(b)
             frame=QWidget()
+            frame.setObjectName('page')
+            frame.setAutoFillBackground(True)
             v=QVBoxLayout(frame)
             v.setContentsMargins(26,19,26,20)
             v.setSpacing(12)
@@ -109,6 +120,9 @@ class Window(QMainWindow):
             pages.append(v)
             if idx in (0,3):
                 area=QScrollArea()
+                area.setObjectName('page')
+                area.setAutoFillBackground(True)
+                area.viewport().setAutoFillBackground(True)
                 area.setWidgetResizable(True)
                 area.setWidget(frame)
                 self.stack.addWidget(area)
@@ -146,7 +160,7 @@ class Window(QMainWindow):
         self.info.setPlaceholderText('ID    Format    Resolution    FPS    HDR    Video    Audio    Size')
         self.info.setFixedHeight(154)
         preview.addWidget(self.info)
-        self.urls.textChanged.connect(self.previewFrame.hide)
+        self.urls.textChanged.connect(lambda:(setattr(self,'analysisSeq',self.analysisSeq+1),self.previewFrame.hide()))
         custom=style.card(v)
         self.more=button(t('خيارات إضافية','More options'),lambda:None,glyph=7)
         self.more.setObjectName('more')
@@ -183,7 +197,7 @@ class Window(QMainWindow):
         row(custom,button(t('مجلد الحفظ','Save to'),self.folder,glyph=6),self.pathLabel,button(t('إضافة إلى القائمة','Add to queue'),self.add,False,0)).setStretch(1,1)
         v.addStretch()
         self.views=[]
-        for page in [q,hist]:
+        for pageIndex,page in enumerate([q,hist]):
             search=edit(t('بحث بالعنوان أو الرابط','Search title or URL'))
             filt=combo([t('كل الحالات','All states')]+states)
             search.setClearButtonEnabled(True)
@@ -207,6 +221,9 @@ class Window(QMainWindow):
             table.setShowGrid(False)
             table.controls=[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in enumerate([t('إيقاف مؤقت','Pause'),t('استكمال / إعادة','Resume / retry'),t('فتح الملف','Open file'),t('المجلد','Folder'),t('تفاصيل','Details')])]
             row(page,*table.controls)
+            if pageIndex==0:
+                table.allControls=[button(t('إيقاف الكل','Pause all'),self.pauseAll),button(t('استكمال الكل','Resume all'),self.resumeAll)]
+                row(page,*table.allControls).addStretch()
             table.itemSelectionChanged.connect(lambda w=table:self.controls(w))
             page.addWidget(table,1)
             overlay=QVBoxLayout(table.viewport())
@@ -226,16 +243,16 @@ class Window(QMainWindow):
             search.textChanged.connect(self.refresh)
             filt.currentIndexChanged.connect(self.refresh)
         self.dest=edit('')
-        self.dest.setText(get('folder',str(Path.home()/'Downloads'/'Ultra')))
+        self.dest.setText(str(get('folder',str(Path.home()/'Downloads'/'Ultra')) or Path.home()/'Downloads'/'Ultra'))
         self.dest.setReadOnly(True)
         self.dest.textChanged.connect(self.showPath)
         self.showPath(self.dest.text())
         row(s,self.dest,button(t('مجلد الحفظ','Destination'),self.folder))
         self.group=combo([t('مجلد واحد','Single folder'),t('حسب الموقع','By site'),t('حسب القناة','By channel')])
-        self.group.setCurrentIndex(int(get('group',1)))
-        self.limit=spin(10,int(get('limit',2)))
+        self.group.setCurrentIndex(safe_int(get('group',1),1,0,2))
+        self.limit=spin(10,safe_int(get('limit',2),2,1,10))
         self.limit.setMinimum(1)
-        self.rate=spin(999999,int(get('rate',0)))
+        self.rate=spin(999999,safe_int(get('rate',0),0,0,999999))
         for key,w,sig in [('limit',self.limit,self.limit.valueChanged),('rate',self.rate,self.rate.valueChanged),('group',self.group,self.group.currentIndexChanged)]:
             sig.connect(lambda n,k=key:prefs.setValue(k,n))
         row(s,self.group,t('التزامن','Concurrent'),self.limit,t('لكل مهمة KiB/s • 0 بلا حد','KiB/s per job • 0 unlimited'),self.rate)
@@ -252,11 +269,11 @@ class Window(QMainWindow):
         self.token=edit('Bot token')
         self.token.setEchoMode(QLineEdit.Password)
         self.uid=edit('Telegram user ID')
-        self.uid.setText(get('uid',''))
+        self.uid.setText(str(get('uid','') or ''))
         row(s,self.bot,self.uid,self.token,button(t('حفظ','Save'),self.saveBot))
         s.addWidget(QLabel(t('عنوان ملف JSON اختياري للتحقق من تحديث البرنامج','Optional release manifest URL')))
         self.release=edit('https://…/version.json')
-        self.release.setText(get('release',''))
+        self.release.setText(str(get('release','') or ''))
         row(s,self.release,button(t('فحص التحديث','Check version'),lambda:self.checkVersion()))
         s.addStretch()
         self.tray=QSystemTrayIcon(icon,self)
@@ -274,16 +291,30 @@ class Window(QMainWindow):
         self.timer.start(800)
         self.refresh()
 
+    def openHistory(self,replace=False):
+        path=DATA/'history.sqlite'
+        if replace and path.exists():
+            backup=path.with_name(path.name+'.corrupt-'+time.strftime('%Y%m%d-%H%M%S'))
+            try:path.replace(backup)
+            except OSError:path=DATA/'history-recovered.sqlite'
+        try:
+            db=sqlite3.connect(path)
+            db.execute('CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, data TEXT)')
+            db.commit()
+            return db
+        except sqlite3.Error:
+            if replace:raise
+            return self.openHistory(replace=True)
     def page(self,n):
+        for i in range(self.stack.count()):
+            if i!=n:self.stack.widget(i).hide()
         self.stack.setCurrentIndex(n)
+        current=self.stack.currentWidget()
+        current.show()
+        current.raise_()
         for i,b in enumerate(self.nav):b.setChecked(n==i)
-        effect=QGraphicsOpacityEffect(self.stack)
-        self.stack.setGraphicsEffect(effect)
-        self.anim=QPropertyAnimation(effect,b'opacity',self)
-        self.anim.setDuration(170)
-        self.anim.setStartValue(.6)
-        self.anim.setEndValue(1.)
-        self.anim.start()
+        self.stack.update()
+        current.repaint()
     def theme(self):
         style.paint(self,ar)
     def pasteLinks(self):
@@ -331,13 +362,20 @@ class Window(QMainWindow):
         u=self.urls.toPlainText().strip().partition('\n')[0].strip()
         if not valid(u):return self.note(t('الرابط غير صالح','Invalid URL'))
         play=self.play.isChecked()
+        self.analysisSeq+=1
+        seq=self.analysisSeq
         self.pic.clear()
         self.previewFrame.show()
         self.title.setText('…')
         self.info.clear()
-        self.work(lambda:inspect_url(u,play),'info')
+        self.note('…')
+        def run():
+            try:self.eventData.emit(('info',inspect_url(u,play),seq))
+            except Exception as e:self.eventData.emit(('error',str(e),seq))
+        background(run)
     def receive(self,event):
         k,d=event[:2]
+        if k in ('info','error') and len(event)>2 and event[2]!=self.analysisSeq:return
         if k=='info':
             title,dur,rows,pic=d
             self.title.setText(title+'\n'+dur)
@@ -375,7 +413,7 @@ class Window(QMainWindow):
                         j['detail']=summary
                         if j['state']==0:
                             j['at']=time.time()+20*j['tries']
-                            j['detail']+=t(' إعادة تلقائية.',' Retrying.')
+                            j['detail']+=t(f" إعادة تلقائية ({j['tries']}/3) بعد {20*j['tries']} ثانية.",f" Retrying ({j['tries']}/3) in {20*j['tries']}s.")
                         else:self.tray.showMessage(t('تعذّر التحميل','Failed'),summary)
                     else:
                         j.update(state=3,error='',detail='100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
@@ -426,7 +464,7 @@ class Window(QMainWindow):
     def tick(self):
         if self.bot.isChecked() and not self.polling and time.time()>self.nextPoll:
             self.polling=True
-            uid,off=get('uid',''),int(get('offset',0))
+            uid,off=str(get('uid','') or ''),safe_int(get('offset',0),0,0)
             background(self.pollBot,uid,off)
         for i in sorted(self.jobs):
             if len(self.active)>=self.limit.value():break
@@ -455,6 +493,8 @@ class Window(QMainWindow):
             if handle[1]:stop(p)
             found=False
             bad=[]
+            emitted=set()
+            destination=folder if photos else j['opts']['dir']
             for line in p.stdout:
                 tag,_,v=line.strip().partition(' ')
                 if tag=='PROG':self.eventData.emit(('detail',i,' '.join(v.replace('N/A','').split())))
@@ -462,21 +502,31 @@ class Window(QMainWindow):
                 elif tag=='FILE':
                     self.eventData.emit(('detail',i,t('جارٍ فحص الملف…','Checking file…')))
                     try:
-                        if not verify_media(v,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
+                        path=checked_output(v,destination,j['opts']['fmt'])
+                        if not photos and not verify_media(path,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
                     except Exception as err:
                         bad.append(str(err))
                         continue
                     found=True
-                    self.eventData.emit(('file',i,v))
+                    if path not in emitted:
+                        emitted.add(path)
+                        self.eventData.emit(('file',i,path))
                 elif line.strip():logs.append(line.strip())
             code=p.wait()
             if photos:
-                logs.extend((folder/'photos.log').read_text(encoding='utf8').splitlines())
-                for path in folder.rglob('*'):
-                    if path.is_file() and path.suffix.lower() in ('.png','.jpg','.jpeg','.gif','.webp','.avif'):
-                        self.eventData.emit(('file',i,str(path)))
+                log=folder/'photos.log'
+                if log.is_file():logs.extend(log.read_text(encoding='utf8',errors='replace').splitlines())
+                for candidate in folder.rglob('*'):
+                    if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
+                        try:path=checked_output(candidate,folder,'Photos')
+                        except Exception as err:
+                            bad.append(str(err))
+                            continue
                         found=True
-            error=bad[-1] if bad else ('' if code==0 and found else '\n'.join(logs) or 'No media')
+                        if path not in emitted:
+                            emitted.add(path)
+                            self.eventData.emit(('file',i,path))
+            error='' if found and (code==0 or bad) else (bad[-1] if bad else ('\n'.join(logs) or 'No media'))
         except Exception as e:error=str(e)
         self.eventData.emit(('end',i,error))
     def resetOrAdd(self,table):
@@ -493,6 +543,9 @@ class Window(QMainWindow):
         j=self.jobs[table.ids[selected[0].row()]] if selected and selected[0].row()<len(table.ids) else None
         for b,enabled in zip(table.controls,[j and j['state'] in (0,1),j and j['state'] in (2,4),j and j['file'],j,j]):
             b.setEnabled(bool(enabled))
+        if hasattr(table,'allControls'):
+            table.allControls[0].setEnabled(any(x['state'] in (0,1) for x in self.jobs.values()))
+            table.allControls[1].setEnabled(any(x['state']==2 for x in self.jobs.values()))
     def refresh(self,*args):
         self.count.setText(t('قيد التنفيذ','Running')+f'   {len(self.active)} '+t('من','of')+f' {self.limit.value()}')
         for idx,(table,search,filt) in enumerate(self.views):
@@ -514,21 +567,40 @@ class Window(QMainWindow):
                     if item.text()!=x:item.setText(x);item.setToolTip(x)
                     if c:item.setTextAlignment(Qt.AlignCenter)
             self.controls(table)
+    def pauseJob(self,i):
+        j=self.jobs[i]
+        if j['state'] not in (0,1):return False
+        j['state']=2
+        if i in self.active:
+            handle=self.active[i]
+            handle[1]=True
+            background(stop,handle[0])
+        self.save(i)
+        return True
+    def pauseAll(self):
+        changed=sum(self.pauseJob(i) for i in list(self.jobs))
+        if changed:self.note(t('تم إيقاف الكل','Paused all')+f' ({changed})')
+        self.refresh()
+    def resumeAll(self):
+        changed=0
+        for i,j in list(self.jobs.items()):
+            if j['state']==2 and i not in self.active:
+                j.update(state=0,at=time.time())
+                self.save(i)
+                changed+=1
+        if changed:self.note(t('تم استكمال الكل','Resumed all')+f' ({changed})')
+        self.refresh()
     def action(self,table,k):
         if not table.selectedItems():return self.note(t('اختر مهمة','Select a job'))
         i=table.ids[table.selectedItems()[0].row()]
         j=self.jobs[i]
-        if k==0 and j['state'] in (0,1):
-            j['state']=2
-            if i in self.active:
-                handle=self.active[i]
-                handle[1]=True
-                background(stop,handle[0])
+        if k==0:
+            self.pauseJob(i)
         elif k==1 and i not in self.active and j['state']!=3:j.update(state=0,tries=0,at=time.time())
         elif k in (2,3):
             p=Path(j['file'] or j['opts']['dir'])
             if k==3 and p.is_file():p=p.parent
-            if k==2 and (not p.is_file() or p.suffix.lower() not in ('.mkv','.mp4','.webm','.mp3','.wav','.jpg','.png','.webp')):return self.note('—')
+            if k==2 and (not p.is_file() or p.suffix.lower() not in ('.mkv','.mp4','.webm','.mp3','.wav','.jpg','.jpeg','.png','.webp','.gif','.avif')):return self.note('—')
             if p.exists():QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
         elif k==4:
             box=QMessageBox(self)

@@ -23,6 +23,42 @@ def check_folder(folder):
     path=Path(folder)
     path.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(path).free<16*1024*1024:raise OSError('No space left on device')
+def safe_int(value,default,minimum=None,maximum=None):
+    try:number=int(float(value))
+    except (TypeError,ValueError,OverflowError):number=default
+    if minimum is not None:number=max(minimum,number)
+    if maximum is not None:number=min(maximum,number)
+    return number
+IMAGE_EXTENSIONS={'.jpg','.jpeg','.png','.webp','.gif','.avif'}
+def checked_output(file,destination,fmt):
+    root=Path(destination).expanduser().resolve()
+    path=Path(str(file)).expanduser()
+    path=(path if path.is_absolute() else root/path).resolve()
+    try:path.relative_to(root)
+    except ValueError:raise ValueError('Output outside destination: '+str(path)) from None
+    expected=IMAGE_EXTENSIONS if fmt=='Photos' else {'.'+str(fmt).lower()}
+    if path.suffix.lower() not in expected:raise ValueError('Unexpected output format: '+path.suffix)
+    if not path.is_file() or not path.stat().st_size:raise ValueError('Empty or missing output')
+    return str(path)
+def normalize_job(raw,now=None):
+    try:job=json.loads(raw) if isinstance(raw,(str,bytes)) else raw
+    except (TypeError,ValueError):return None
+    if not isinstance(job,dict) or not isinstance(job.get('url'),str) or not job['url']:return None
+    opts=job.get('opts') if isinstance(job.get('opts'),dict) else {}
+    defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MKV',height=0,subs=False,thumb=False,all=False,items='',clip='')
+    defaults.update({k:v for k,v in opts.items() if k in defaults})
+    defaults['dir']=str(defaults['dir'] or Path.home()/'Downloads'/'Ultra')
+    defaults['group']=safe_int(defaults['group'],1,0,2)
+    defaults['rate']=safe_int(defaults['rate'],0,0,999999)
+    defaults['height']=safe_int(defaults['height'],0,0,4320)
+    if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos'):defaults['fmt']='MKV'
+    for key in ('subs','thumb','all'):defaults[key]=bool(defaults[key])
+    for key in ('items','clip'):defaults[key]=str(defaults[key] or '')
+    state=safe_int(job.get('state'),4,0,4)
+    if state==1:state=0
+    try:at=float(job.get('at'))
+    except (TypeError,ValueError,OverflowError):at=time.time() if now is None else now
+    return dict(url=job['url'],opts=defaults,title=str(job.get('title') or job['url']),state=state,at=at,detail=str(job.get('detail') or ''),file=str(job.get('file') or ''),tries=safe_int(job.get('tries'),0,0,99),error=str(job.get('error') or ''),silent=bool(job.get('silent')))
 
 def verify_media(file,fmt):
     path=Path(file)
@@ -46,14 +82,23 @@ def failure(msg,ar=True):
       ('requested format|no video formats|unexpected output format|not supported in container|could not write header','الصيغة أو الدقة غير متاحة. جرّب MKV وأفضل جودة.','Try MKV with Best quality.',False),
       ('unreadable media|empty or missing output|required stream missing','لم يجتز الملف فحص الوسائط. راجع الملف قبل إعادة التحميل.','Output validation failed. Check the file before retrying.',False),
       ('http error 429|too many requests','الموقع يطلب الانتظار. حاول لاحقًا.','Rate limited. Try later.',False),
-      ('timed out|timeout|connection|network|resolve|temporarily unavailable','تعذّر الاتصال بالمصدر.','Network or source unavailable.',True)]
+      ('impersonate target|no impersonate|curl_cffi','محرك التحميل ناقصه مكوّن محاكاة المتصفح. حدّث yt-dlp من الإعدادات.','yt-dlp impersonation support is missing. Update yt-dlp in Settings.',False),
+      ('no video found|cannot parse data|only available for registered|age-restricted|requires authentication|login required|sign in to|check if this post is accessible','الموقع طالب تسجيل دخول أو المحتوى خاص. افتح الرابط في المتصفح وانت مسجل دخول، ولو اشتغل فالتحميل محتاج كوكيز حسابك.','The site requires login or the post is private. Open it signed-in in your browser; downloading it needs your account cookies.',False),
+      ('http error 403|forbidden|ip address is blocked|blocked|captcha|verify you are human|unexpected response|unable to extract webpage','الموقع حظر الطلب أو طالب تحقق. حدّث yt-dlp من الإعدادات وجرّب تاني، ولو استمر فالموقع مانع التحميل من غير تسجيل دخول.','The site blocked the request or wants verification. Update yt-dlp in Settings and retry; if it persists, the site requires a signed-in session.',False),
+      ('unable to download webpage|http error 5\\d\\d|temporarily unavailable','المصدر مش بيرد دلوقتي.','The source is not responding right now.',True),
+      ('timed out|timeout|connection|network|resolve','تعذّر الاتصال بالمصدر. اتأكد من النت واقفل أي VPN وجرّب تاني.','Could not reach the source. Check your connection, turn off any VPN, and retry.',True)]
     for pattern,arabic,english,retry in rules:
         if re.search(pattern,msg,re.I):return (arabic if ar else english),retry
     return ('تعذّر التحميل. راجع التفاصيل.' if ar else 'Download failed. See details.'),True
 def base():
-    return [str(BIN/'yt-dlp.exe'),'--ignore-config','--no-color','--encoding','utf-8','--ffmpeg-location',str(BIN),'--js-runtimes','deno:'+str(BIN/'deno.exe'),'--socket-timeout','18','--retries','4','--fragment-retries','5']
+    return [str(BIN/'yt-dlp.exe'),'--ignore-config','--no-color','--encoding','utf-8','--ffmpeg-location',str(BIN),'--js-runtimes','deno:'+str(BIN/'deno.exe'),'--socket-timeout','30','--retries','4','--fragment-retries','5']
+def site_args(u):
+    host=(urlsplit(u).hostname or '').lower()
+    if host=='fb.watch' or host.endswith(('.tiktok.com','.facebook.com','.instagram.com')) or host in ('tiktok.com','facebook.com','instagram.com'):
+        return ['--impersonate','chrome']
+    return []
 def command(u,o):
-    a=base()+['--newline','--continue','--no-overwrites','--windows-filenames','--trim-filenames','145','--abort-on-unavailable-fragments','--no-simulate','--progress','--progress-template','download:PROG %(progress._percent_str)s | %(progress._total_bytes_str)s %(progress._total_bytes_estimate_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s','--print','before_dl:NAME %(title)s','--print','after_move:FILE %(filepath)s']
+    a=base()+site_args(u)+['--newline','--continue','--no-overwrites','--windows-filenames','--trim-filenames','145','--abort-on-unavailable-fragments','--no-simulate','--progress','--progress-template','download:PROG %(progress._percent_str)s | %(progress._total_bytes_str)s %(progress._total_bytes_estimate_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s','--print','before_dl:NAME %(title)s','--print','after_move:FILE %(filepath)s']
     folder=['','%(extractor_key)s/','%(channel,uploader|Other)s/'][o['group']]
     fmt=o['fmt']
     variant=fmt+('-'+str(o['height'])+'p' if o['height'] and fmt not in ('MP3','WAV') else '')
@@ -84,7 +129,7 @@ def stop(p):
         subprocess.run(['taskkill','/T','/F','/PID',str(p.pid)],creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
 def sizes(n):return f'{n/1048576:.1f} MB' if n else '—'
 def inspect_url(u,playlist):
-    a=base()+['--no-warnings','-J']+(['--flat-playlist','--yes-playlist'] if playlist else ['--no-playlist'])
+    a=base()+site_args(u)+['--no-warnings','-J']+(['--flat-playlist','--yes-playlist'] if playlist else ['--no-playlist'])
     p=launch(a+['--',u])
     try:s=p.communicate(timeout=300 if playlist else 120)[0]
     except subprocess.TimeoutExpired:
