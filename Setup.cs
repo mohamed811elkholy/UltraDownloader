@@ -7,7 +7,7 @@ using System.Reflection;
 class Install {
  [STAThread] static void Main(){
  string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Ultra Downloader");
- if(MessageBox.Show("Install Ultra Downloader 1.1.1 and create a desktop shortcut?\n"+dir,"Ultra Downloader",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+ if(MessageBox.Show("Install Ultra Downloader 1.2.0 and create a desktop shortcut?\n"+dir,"Ultra Downloader",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
  try{
  using(var file=Assembly.GetExecutingAssembly().GetManifestResourceStream("portable.zip"))
  using(var zip=new ZipArchive(file)){

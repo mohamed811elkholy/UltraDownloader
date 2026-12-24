@@ -116,7 +116,7 @@ class Window(QMainWindow):
         nav.addStretch()
         self.count=QLabel()
         nav.addWidget(self.count)
-        nav.addWidget(style.label('v1.1.1    •    Windows x64'))
+        nav.addWidget(style.label('v1.2.0    •    Windows x64'))
         v,q,hist,s=pages
         source=style.card(v)
         self.urls=QPlainTextEdit()
@@ -317,7 +317,7 @@ class Window(QMainWindow):
         u=self.release.text().strip()
         if not valid(u) or not u.startswith('https://'):return self.note('HTTPS URL required')
         prefs.setValue('release',u)
-        self.work(lambda:'Installed 1.1.1 • Latest '+str(requests.get(u,timeout=10).json()['version']))
+        self.work(lambda:'Installed 1.2.0 • Latest '+str(requests.get(u,timeout=10).json()['version']))
     def updateEngine(self):
         p=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','-U'])
         return p.communicate()[0][-350:]
@@ -368,12 +368,17 @@ class Window(QMainWindow):
                 self.active.pop(d,None)
                 if j['state']==1:
                     if value:
-                        j['detail']=value
+                        summary,retry=failure(value,ar)
+                        j['error']=value
                         j['tries']+=1
-                        j['state']=4 if j['tries']>=3 else 0
-                        j['at']=time.time()+20*j['tries']
+                        j['state']=4 if not retry or j['tries']>=3 else 0
+                        j['detail']=summary
+                        if j['state']==0:
+                            j['at']=time.time()+20*j['tries']
+                            j['detail']+=t(' إعادة تلقائية.',' Retrying.')
+                        else:self.tray.showMessage(t('تعذّر التحميل','Failed'),summary)
                     else:
-                        j.update(state=3,detail='100%')
+                        j.update(state=3,error='',detail='100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
                         self.tray.showMessage(t('اكتمل التحميل','Completed'),j['title'])
                 self.save(d)
                 self.refresh()
@@ -387,23 +392,37 @@ class Window(QMainWindow):
         self.db.commit()
     def add(self,best=False,remote=None):
         lines=[remote] if remote else [x.strip() for x in self.urls.toPlainText().splitlines() if x.strip()]
-        if not lines or not all(valid(x) for x in lines):return self.note(t('تحقق من الروابط','Check URLs'))
+        invalid=[x for x in lines if not valid(x)]
+        lines=[x for x in lines if valid(x)]
+        if not lines:return self.note(t('تحقق من الروابط','Check URLs'))
         items='' if remote else self.items.text().strip()
         clip='' if remote else self.clip.text().strip()
         if items and not re.fullmatch(r'\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*',items):return self.note('1,3-6')
         if clip and (not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',clip) or clip[:8]>=clip[9:]):return self.note('00:00:10-00:01:30')
         o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),fmt='MKV' if best else self.fmt.currentText(),height=0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1]),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip)
+        if o['fmt'] in ('MP3','WAV','Photos'):o['height']=0
+        if o['fmt']=='Photos' and (clip or items or o['all']):
+            return self.note(t('ألغِ القص واختيار القائمة عند تحميل الصور','Clear clip and playlist options for photos'))
         added=0
+        duplicate=[]
         for u in lines:
-            if any(j['url']==u and all(o[key]==j['opts'][key] for key in ('fmt','clip','items','all','height','subs','thumb')) and (j['state']!=3 or Path(j['file']).is_file()) for j in self.jobs.values()):continue
+            key=identity(u,o['all'])
+            if any(identity(j['url'],j['opts']['all'])==key and all(o[k]==j['opts'][k] for k in ('fmt','clip','items','all','height','subs','thumb','dir','group')) and (j['state']!=3 or Path(j['file']).is_file()) for j in self.jobs.values()):
+                duplicate.append(u)
+                continue
             i=max(self.jobs,default=0)+1
             self.jobs[i]=dict(url=u,opts=o,title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',tries=0)
             self.save(i)
             added+=1
         self.refresh()
         if not remote:
-            if added:self.urls.clear();self.page(1)
-            self.note(t('أُضيف','Added')+f' {added} / {len(lines)}')
+            if added:
+                self.urls.setPlainText('\n'.join(invalid))
+                self.page(1)
+            message=t('تمت الإضافة','Added')+f' {added}'
+            if duplicate:message+=t(' • مكرر ',' • Duplicates ')+str(len(duplicate))
+            if invalid:message+=t(' • روابط غير صالحة بقيت في الإدخال ',' • Invalid links left in input ')+str(len(invalid))
+            self.note(message)
     def tick(self):
         if self.bot.isChecked() and not self.polling and time.time()>self.nextPoll:
             self.polling=True
@@ -413,7 +432,7 @@ class Window(QMainWindow):
             if len(self.active)>=self.limit.value():break
             j=self.jobs[i]
             if j['state']==0 and j['at']<=time.time() and i not in self.active:
-                j.update(state=1,detail='…')
+                j.update(state=1,detail=t('جارٍ الاتصال…','Connecting…'),silent=False,error='')
                 self.save(i)
                 handle=self.active[i]=[None,False]
                 background(self.download,i,j,handle)
@@ -424,7 +443,7 @@ class Window(QMainWindow):
     def download(self,i,j,handle):
         logs=deque(maxlen=8)
         try:
-            Path(j['opts']['dir']).mkdir(parents=True,exist_ok=True)
+            check_folder(j['opts']['dir'])
             photos=j['opts']['fmt']=='Photos'
             if photos:
                 folder=Path(j['opts']['dir'])/'Photos'/str(i)
@@ -435,11 +454,18 @@ class Window(QMainWindow):
             p=handle[0]=launch(args)
             if handle[1]:stop(p)
             found=False
+            bad=[]
             for line in p.stdout:
                 tag,_,v=line.strip().partition(' ')
                 if tag=='PROG':self.eventData.emit(('detail',i,' '.join(v.replace('N/A','').split())))
                 elif tag=='NAME':self.eventData.emit(('title',i,v))
                 elif tag=='FILE':
+                    self.eventData.emit(('detail',i,t('جارٍ فحص الملف…','Checking file…')))
+                    try:
+                        if not verify_media(v,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
+                    except Exception as err:
+                        bad.append(str(err))
+                        continue
                     found=True
                     self.eventData.emit(('file',i,v))
                 elif line.strip():logs.append(line.strip())
@@ -450,7 +476,7 @@ class Window(QMainWindow):
                     if path.is_file() and path.suffix.lower() in ('.png','.jpg','.jpeg','.gif','.webp','.avif'):
                         self.eventData.emit(('file',i,str(path)))
                         found=True
-            error='' if code==0 and found else '\n'.join(logs) or 'No media'
+            error=bad[-1] if bad else ('' if code==0 and found else '\n'.join(logs) or 'No media')
         except Exception as e:error=str(e)
         self.eventData.emit(('end',i,error))
     def resetOrAdd(self,table):
@@ -507,7 +533,7 @@ class Window(QMainWindow):
         elif k==4:
             box=QMessageBox(self)
             box.setTextFormat(Qt.PlainText)
-            box.setText('\n'.join([j['url'],j['file'],j['detail']]))
+            box.setText('\n'.join([j['url'],j['file'],j['detail'],j.get('error','')]))
             box.exec()
         self.save(i)
         self.refresh()
