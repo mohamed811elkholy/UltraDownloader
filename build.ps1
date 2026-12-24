@@ -1,10 +1,30 @@
 $ErrorActionPreference = 'Stop'
 $python = ".venv\Scripts\python.exe"
 
-function Assert-LastExitCode {
-    param([string]$Step)
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Step failed with exit code $LASTEXITCODE"
+# Run a native tool and fail only on a non-zero exit code.
+# Windows PowerShell 5.1 treats anything a native command writes to stderr
+# as an error record, and with $ErrorActionPreference = 'Stop' that aborts
+# the script even when the tool succeeded (PyInstaller logs INFO to stderr).
+# So native steps run with 'Continue' and are judged by $LASTEXITCODE alone;
+# stderr output still reaches the console/log, it just cannot kill the build.
+function Invoke-CheckedNative {
+    param(
+        [string]$Step,
+        [scriptblock]$Command,
+        [scriptblock]$OnFailure
+    )
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($exitCode -ne 0) {
+        if ($OnFailure) { & $OnFailure }
+        throw "$Step failed with exit code $exitCode"
     }
 }
 
@@ -16,31 +36,31 @@ if (-not (Test-Path -LiteralPath $python)) {
 # mistaken for a fresh one.
 Remove-Item -LiteralPath 'Portable.zip', 'Setup.exe' -Force -ErrorAction SilentlyContinue
 
-& $python icon.py
-Assert-LastExitCode 'icon.py'
+Invoke-CheckedNative 'icon.py' { & $python icon.py }
 
 # requirements.txt is the pinned source of truth. Never rewrite it during a
 # build; only verify that the installed environment is internally consistent.
-& $python -m pip check
-Assert-LastExitCode 'pip check'
+Invoke-CheckedNative 'pip check' { & $python -m pip check }
 
-& $python -m PyInstaller -y -w --collect-submodules gallery_dl --name 'Ultra Downloader' --icon ultra.ico --add-data 'ultra.ico;.' --add-data 'fonts;fonts' --add-data 'bin;bin' --exclude-module yt_dlp main.py *> build.log
-if ($LASTEXITCODE -ne 0) {
+Invoke-CheckedNative 'PyInstaller' {
+    & $python -m PyInstaller -y -w --collect-submodules gallery_dl --name 'Ultra Downloader' --icon ultra.ico --add-data 'ultra.ico;.' --add-data 'fonts;fonts' --add-data 'bin;bin' --exclude-module yt_dlp main.py *> build.log
+} -OnFailure {
     if (Test-Path -LiteralPath 'build.log') { Get-Content build.log -Tail 15 }
-    throw "PyInstaller failed with exit code $LASTEXITCODE"
 }
 if (-not (Test-Path -LiteralPath 'dist\Ultra Downloader\Ultra Downloader.exe')) {
     throw 'PyInstaller did not produce dist\Ultra Downloader\Ultra Downloader.exe'
 }
 
-& $python -c "import shutil;shutil.make_archive('Portable','zip','dist/Ultra Downloader')"
-Assert-LastExitCode 'Portable.zip archive'
+Invoke-CheckedNative 'Portable.zip archive' {
+    & $python -c "import shutil;shutil.make_archive('Portable','zip','dist/Ultra Downloader')"
+}
 if (-not (Test-Path -LiteralPath 'Portable.zip')) {
     throw 'Portable.zip was not created'
 }
 
-& C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /win32icon:ultra.ico /resource:Portable.zip,portable.zip /r:Microsoft.CSharp.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll Setup.cs
-Assert-LastExitCode 'Setup.exe compiler'
+Invoke-CheckedNative 'Setup.exe compiler' {
+    & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /win32icon:ultra.ico /resource:Portable.zip,portable.zip /r:Microsoft.CSharp.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll Setup.cs
+}
 if (-not (Test-Path -LiteralPath 'Setup.exe')) {
     throw 'Setup.exe was not created'
 }
