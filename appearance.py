@@ -3,6 +3,68 @@ from PySide6.QtCore import *
 from PySide6.QtGui import *
 from PySide6.QtSvg import QSvgRenderer
 
+class ChoiceRow(QStyledItemDelegate):
+    def __init__(self,box):
+        super().__init__(box)
+        self.box=box
+    def sizeHint(self,opt,index):
+        return QSize(self.box.fontMetrics().horizontalAdvance(index.data())+64,40)
+    def paint(self,p,opt,index):
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        checked=index.row()==self.box.currentIndex()
+        hot=opt.state & (QStyle.State_MouseOver|QStyle.State_Selected)
+        dark=self.box.palette().color(QPalette.Window).lightness()<128
+        rtl=self.box.isRightToLeft()
+        accent=QColor('#86e6d6' if dark else '#00685f')
+        rect=opt.rect.adjusted(3,1,-3,-1)
+        if hot or checked:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(('#214b47' if dark else '#dff4ef') if checked else ('#334854' if dark else '#edf3f6')))
+            p.drawRoundedRect(rect,8,8)
+        p.setPen(accent if checked else self.box.palette().color(QPalette.Text))
+        font=self.box.font()
+        if checked:font.setWeight(QFont.DemiBold)
+        p.setFont(font)
+        textRect=rect.adjusted(35 if rtl else 12,0,-12 if rtl else -35,0)
+        p.drawText(textRect,Qt.AlignAbsolute|Qt.AlignVCenter|(Qt.AlignRight if rtl else Qt.AlignLeft),index.data())
+        if checked:
+            x=rect.left()+19 if rtl else rect.right()-19
+            y=rect.center().y()
+            p.setPen(QPen(accent,2,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+            p.drawPolyline(QPolygonF([QPointF(x-5,y),QPointF(x-2,y+3),QPointF(x+5,y-4)]))
+        p.restore()
+
+class Choices(QListView):
+    def __init__(self,box):
+        super().__init__(box)
+        self.box=box
+        self.setWindowFlags(Qt.Popup|Qt.FramelessWindowHint|Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModel(box.model())
+        self.setItemDelegate(ChoiceRow(box))
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.clicked.connect(self.choose)
+    def choose(self,index):
+        if index.isValid():
+            self.box.setCurrentIndex(index.row())
+            self.box.activated.emit(index.row())
+        self.hide()
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):
+            self.choose(self.currentIndex())
+        elif event.key() in (Qt.Key_Escape,Qt.Key_Tab):
+            self.hide()
+        else:super().keyPressEvent(event)
+    def mousePressEvent(self,event):
+        if not self.rect().contains(event.position().toPoint()):
+            self.setAttribute(Qt.WA_NoMouseReplay)
+            self.hide()
+        else:super().mousePressEvent(event)
+    def hideEvent(self,event):
+        super().hideEvent(event)
+        self.box.hidePopup()
+
 class Picker(QComboBox):
     def __init__(self):
         super().__init__()
@@ -10,8 +72,14 @@ class Picker(QComboBox):
         self.setMinimumWidth(126)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover)
-        self.setView(QListView())
-        self.view().setSpacing(2)
+        self.choices=view=Choices(self)
+        view.setMouseTracking(True)
+        view.setCursor(Qt.PointingHandCursor)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        view.setObjectName('choices')
+        self.setMaxVisibleItems(9)
+    def view(self):
+        return self.choices
     def paintEvent(self,event):
         p=QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -33,9 +101,26 @@ class Picker(QComboBox):
         p.setPen(self.palette().color(QPalette.Text))
         p.drawText(rect,Qt.AlignAbsolute|Qt.AlignVCenter|(Qt.AlignRight if rtl else Qt.AlignLeft),self.fontMetrics().elidedText(self.currentText(),Qt.ElideRight,rect.width()))
     def showPopup(self):
-        super().showPopup()
+        view=self.view()
+        panel=view.window()
+        screen=self.screen().availableGeometry()
+        origin=self.mapToGlobal(QPoint(0,0))
+        w=max(self.width(),view.sizeHintForColumn(0)+16,176)
+        below=screen.bottom()-origin.y()-self.height()-10
+        above=origin.y()-screen.top()-10
+        h=min(self.count()*40+20,max(above,below))
+        x=origin.x()+self.width()-w if self.isRightToLeft() else origin.x()
+        y=origin.y()+self.height()+5 if below>=h or below>=above else origin.y()-h-5
+        panel.setFixedSize(w,h)
+        panel.move(max(screen.left(),min(x,screen.right()-w+1)),y)
+        view.setCurrentIndex(self.model().index(self.currentIndex(),0))
+        panel.show()
+        view.setFocus(Qt.PopupFocusReason)
+        view.scrollToTop()
+        view.scrollTo(view.currentIndex())
         self.update()
     def hidePopup(self):
+        if self.choices.isVisible():self.choices.hide()
         super().hidePopup()
         self.update()
 
@@ -98,12 +183,17 @@ def paint(win,ar):
         QLabel#muted {{color:{muted};font-size:14px}}
         QLabel#heading {{font-weight:600;font-size:27px}}
         QLabel#section {{font-weight:600;font-size:18px}}
-        QLineEdit,QComboBox,QAbstractSpinBox,QPlainTextEdit,QTableWidget,QAbstractItemView {{
+        QLineEdit,QComboBox,QAbstractSpinBox,QPlainTextEdit {{
             background:{surface};border:1px solid {line};border-radius:9px;padding:7px;
             selection-background-color:{primary};selection-color:white;gridline-color:{line}}}
         QPlainTextEdit#urls {{background:{bg};padding:12px}}
         QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus {{border-color:{accent}}}
-        QHeaderView::section {{background:{bg};color:{muted};padding:8px;border:none}}
+        QTableWidget {{background:{surface};border:1px solid {line};border-radius:12px;padding:0;outline:0;selection-background-color:{tint};selection-color:{accent}}}
+        QTableWidget::item {{padding:0px 9px;border-bottom:1px solid {line}}}
+        QTableWidget::item:hover {{background:{tint}}}
+        QHeaderView {{border:none;padding:0;background:{surface}}}
+        QHeaderView::section {{background:{surface};color:{muted};padding:0px 8px;border:none;border-bottom:1px solid {line};font-weight:600}}
+        QPushButton:disabled {{color:{muted};background:{bg};border-color:{line}}}
         QPushButton {{background:{surface};border:1px solid {line};border-radius:10px;padding:8px 14px;font-weight:600}}
         QPushButton#nav {{text-align:{'right' if ar else 'left'};padding:13px 16px;border:none;color:{muted}}}
         QPushButton:hover,QPushButton#nav:hover,QPushButton#nav:checked,QPushButton#more:checked {{background:{tint};color:{accent}}}
@@ -113,8 +203,10 @@ def paint(win,ar):
         QCheckBox::indicator {{width:16px;height:16px;border:1px solid {muted};border-radius:5px;background:{surface}}}
         QCheckBox::indicator:checked {{background:{primary};border:3px solid {accent};width:12px;height:12px}}
         QScrollArea {{background:transparent;border:none}}
-        QComboBox QListView::item {{min-height:34px;padding:3px 10px;border-radius:7px}}
-        QComboBox QListView::item:selected {{background:{tint};color:{accent}}}
+        QListView#choices {{background:{surface};border:1px solid {line};border-radius:12px;padding:6px 4px;outline:none}}
+        QMenu {{padding:6px;border-radius:8px}}
+        QMenu::item {{padding:7px 18px;border-radius:6px}}
+        QMenu::item:selected {{background:{tint};color:{accent}}}
         QToolTip {{background:{surface};color:{fg};border:1px solid {line}}}
     """)
     for b in win.findChildren(QPushButton):

@@ -116,7 +116,7 @@ class Window(QMainWindow):
         nav.addStretch()
         self.count=QLabel()
         nav.addWidget(self.count)
-        nav.addWidget(style.label('v1.1.0    •    Windows x64'))
+        nav.addWidget(style.label('v1.1.1    •    Windows x64'))
         v,q,hist,s=pages
         source=style.card(v)
         self.urls=QPlainTextEdit()
@@ -186,10 +186,17 @@ class Window(QMainWindow):
         for page in [q,hist]:
             search=edit(t('بحث بالعنوان أو الرابط','Search title or URL'))
             filt=combo([t('كل الحالات','All states')]+states)
-            row(page,search,filt)
+            search.setClearButtonEnabled(True)
+            search.setLayoutDirection(app.layoutDirection())
+            search.setMinimumHeight(46)
+            filt.setMinimumWidth(182)
+            row(page,search,filt).setStretch(0,1)
             table=QTableWidget(0,4)
             table.setHorizontalHeaderLabels([t('العنوان','Title'),t('الحالة','State'),t('التقدم والتفاصيل','Progress and details'),t('الموعد','Scheduled')])
             table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
+            table.horizontalHeader().setFixedHeight(50)
+            table.horizontalHeader().setMinimumSectionSize(95)
+            table.setColumnWidth(1,135)
             table.setColumnWidth(2,287)
             table.setColumnWidth(3,125)
             table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -198,8 +205,23 @@ class Window(QMainWindow):
             table.verticalHeader().hide()
             table.verticalHeader().setDefaultSectionSize(49)
             table.setShowGrid(False)
-            page.addWidget(table)
-            row(page,*[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in enumerate([t('إيقاف مؤقت','Pause'),t('استكمال / إعادة','Resume / retry'),t('فتح الملف','Open file'),t('المجلد','Folder'),t('تفاصيل','Details')])])
+            table.controls=[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in enumerate([t('إيقاف مؤقت','Pause'),t('استكمال / إعادة','Resume / retry'),t('فتح الملف','Open file'),t('المجلد','Folder'),t('تفاصيل','Details')])]
+            row(page,*table.controls)
+            table.itemSelectionChanged.connect(lambda w=table:self.controls(w))
+            page.addWidget(table,1)
+            overlay=QVBoxLayout(table.viewport())
+            overlay.setContentsMargins(0,0,0,0)
+            table.empty=QWidget()
+            empty=QVBoxLayout(table.empty)
+            empty.setAlignment(Qt.AlignCenter)
+            image=QLabel()
+            image.setPixmap(style.symbol(2 if page is hist else 0,'#388e86').pixmap(44,44))
+            empty.addWidget(image,0,Qt.AlignCenter)
+            table.emptyText=style.label('','section')
+            empty.addWidget(table.emptyText,0,Qt.AlignCenter)
+            table.emptyButton=button('',lambda w=table:self.resetOrAdd(w),True)
+            empty.addWidget(table.emptyButton,0,Qt.AlignCenter)
+            overlay.addWidget(table.empty,0,Qt.AlignCenter)
             self.views.append((table,search,filt))
             search.textChanged.connect(self.refresh)
             filt.currentIndexChanged.connect(self.refresh)
@@ -295,7 +317,7 @@ class Window(QMainWindow):
         u=self.release.text().strip()
         if not valid(u) or not u.startswith('https://'):return self.note('HTTPS URL required')
         prefs.setValue('release',u)
-        self.work(lambda:'Installed 1.1.0 • Latest '+str(requests.get(u,timeout=10).json()['version']))
+        self.work(lambda:'Installed 1.1.1 • Latest '+str(requests.get(u,timeout=10).json()['version']))
     def updateEngine(self):
         p=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','-U'])
         return p.communicate()[0][-350:]
@@ -431,10 +453,29 @@ class Window(QMainWindow):
             error='' if code==0 and found else '\n'.join(logs) or 'No media'
         except Exception as e:error=str(e)
         self.eventData.emit(('end',i,error))
+    def resetOrAdd(self,table):
+        for w,search,filt in self.views:
+            if w is table:
+                if search.text() or filt.currentIndex():
+                    search.clear()
+                    filt.setCurrentIndex(0)
+                else:
+                    self.page(0)
+                    self.urls.setFocus()
+    def controls(self,table):
+        selected=table.selectionModel().selectedRows()
+        j=self.jobs[table.ids[selected[0].row()]] if selected and selected[0].row()<len(table.ids) else None
+        for b,enabled in zip(table.controls,[j and j['state'] in (0,1),j and j['state'] in (2,4),j and j['file'],j,j]):
+            b.setEnabled(bool(enabled))
     def refresh(self,*args):
         self.count.setText(t('قيد التنفيذ','Running')+f'   {len(self.active)} '+t('من','of')+f' {self.limit.value()}')
         for idx,(table,search,filt) in enumerate(self.views):
-            ids=[i for i,j in sorted(self.jobs.items(),reverse=True) if (idx or j['state']!=3) and search.text().lower() in (j['url']+j['title']).lower() and filt.currentIndex() in (0,j['state']+1)]
+            ids=[i for i,j in sorted(self.jobs.items(),reverse=True) if (idx or j['state']!=3 or filt.currentIndex()==4) and search.text().lower() in (j['url']+j['title']).lower() and filt.currentIndex() in (0,j['state']+1)]
+            table.empty.setVisible(not ids)
+            if not ids:
+                filtered=search.text() or filt.currentIndex()
+                table.emptyText.setText(t('لا توجد نتائج مطابقة','No matching downloads') if filtered else (t('السجل فارغ','No history yet') if idx else t('لا توجد تحميلات حاليًا','No downloads in the queue')))
+                table.emptyButton.setText(t('مسح الفلاتر','Clear filters') if filtered else t('تحميل جديد','New download'))
             if getattr(table,'ids',None)!=ids:
                 table.ids=ids
                 table.clearSelection()
@@ -445,9 +486,11 @@ class Window(QMainWindow):
                     item=table.item(r,c)
                     if item is None:item=QTableWidgetItem();table.setItem(r,c,item)
                     if item.text()!=x:item.setText(x);item.setToolTip(x)
+                    if c:item.setTextAlignment(Qt.AlignCenter)
+            self.controls(table)
     def action(self,table,k):
         if not table.selectedItems():return self.note(t('اختر مهمة','Select a job'))
-        i=table.ids[table.currentRow()]
+        i=table.ids[table.selectedItems()[0].row()]
         j=self.jobs[i]
         if k==0 and j['state'] in (0,1):
             j['state']=2
