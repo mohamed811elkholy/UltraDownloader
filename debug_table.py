@@ -1,0 +1,15 @@
+from pathlib import Path
+exec(Path('verify.py').read_text().split('secret(')[0])
+win.urls.setPlainText('https://example.com')
+win.scheduled.setChecked(True)
+win.when.setDateTime(QDateTime.currentDateTime().addSecs(500))
+win.add()
+tbl=win.views[0][0]
+app.processEvents()
+print(tbl.rowCount(),tbl.columnCount(),tbl.item(0,0),tbl.isEnabled())
+tbl.setCurrentCell(0,0)
+print(tbl.currentRow(),tbl.selectedItems(),tbl.selectionMode())
+tbl.selectRow(0)
+print(tbl.currentRow(),tbl.selectedItems())
+win.grab().save('queue.png')
+win.quitApp()
