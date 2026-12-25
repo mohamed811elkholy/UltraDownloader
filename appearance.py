@@ -124,7 +124,10 @@ class Picker(QComboBox):
         super().hidePopup()
         self.update()
 
+_root=None
 def typography(app,root,ar):
+    global _root
+    _root=root
     for path in (root/'fonts').glob('*.ttf'):
         QFontDatabase.addApplicationFont(str(path))
     family='IBM Plex Sans Arabic' if ar else 'Segoe UI'
@@ -171,7 +174,11 @@ def paint(win,ar):
     dark=win.dark.isChecked()
     bg,surface,fg,muted,line,tint,accent,primary,hover=(
         ('#111d24','#1b2a32','#eff7f7','#b0c4cc','#384c57','#1c4243','#79dfce','#09736b','#08655f') if dark else
-        ('#f2f6f7','#ffffff','#182f3b','#506872','#d6e3e6','#e2f4ef','#096b63','#08776e','#075c56'))
+        ('#f2f6f7','#ffffff','#182f3b','#3d5866','#d6e3e6','#e2f4ef','#096b63','#08776e','#075c56'))
+    suffix='-dark' if dark else ''
+    assets=str(_root/'assets').replace('\\','/') if _root else 'assets'
+    up_arrow=f'{assets}/arrow-up{suffix}.svg'
+    down_arrow=f'{assets}/arrow-down{suffix}.svg'
     pal=QPalette()
     for role,col in [(QPalette.Window,bg),(QPalette.Base,surface),(QPalette.Button,surface),(QPalette.Text,fg),(QPalette.ButtonText,fg),(QPalette.WindowText,fg),(QPalette.PlaceholderText,muted),(QPalette.Highlight,primary),(QPalette.HighlightedText,'white')]:
         pal.setColor(role,QColor(col))
@@ -187,7 +194,17 @@ def paint(win,ar):
             background:{surface};border:1px solid {line};border-radius:9px;padding:7px;
             selection-background-color:{primary};selection-color:white;gridline-color:{line}}}
         QPlainTextEdit#urls {{background:{bg};padding:12px}}
-        QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus {{border-color:{accent}}}
+        QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QAbstractSpinBox:focus {{border-color:{accent}}}
+        QAbstractSpinBox {{padding:7px 38px 7px 12px;min-height:30px}}
+        QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {{
+            subcontrol-origin:border;width:27px;
+            background:{tint};border-left:1px solid {line}}}
+        QAbstractSpinBox::up-button {{subcontrol-position:top right;border-top-right-radius:9px;border-bottom:1px solid {line}}}
+        QAbstractSpinBox::down-button {{subcontrol-position:bottom right;border-bottom-right-radius:9px}}
+        QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {{background:{line}}}
+        QAbstractSpinBox::up-arrow {{image:url({up_arrow});width:12px;height:11px}}
+        QAbstractSpinBox::down-arrow {{image:url({down_arrow});width:12px;height:11px}}
+        QAbstractSpinBox::up-arrow:disabled,QAbstractSpinBox::down-arrow:disabled {{opacity:0.4}}
         QTableWidget {{background:{surface};border:1px solid {line};border-radius:12px;padding:0;outline:0;selection-background-color:{tint};selection-color:{accent}}}
         QTableWidget::item {{padding:0px 9px;border-bottom:1px solid {line}}}
         QTableWidget::item:hover {{background:{tint}}}
@@ -199,10 +216,16 @@ def paint(win,ar):
         QPushButton:hover,QPushButton#nav:hover,QPushButton#nav:checked,QPushButton#more:checked {{background:{tint};color:{accent}}}
         QPushButton#primary {{background:{primary};color:white;border-color:{primary};padding:10px 24px}}
         QPushButton#primary:hover {{background:{hover}}}
+        QPushButton#primary:disabled {{background:{line};color:{muted};border-color:{line}}}
+        QPushButton:focus,QCheckBox:focus {{border:2px solid {accent};outline:none}}
+        QCalendarWidget QWidget {{background:{surface};color:{fg}}}
+        QCalendarWidget QAbstractItemView {{background:{surface};color:{fg};selection-background-color:{primary};selection-color:white}}
+        QCalendarWidget QToolButton {{background:{surface};color:{fg};border:none;padding:6px}}
+        QCalendarWidget QSpinBox {{background:{surface};color:{fg}}}
         QPushButton#more {{border:none;color:{accent}}}
         QCheckBox::indicator {{width:16px;height:16px;border:1px solid {muted};border-radius:5px;background:{surface}}}
         QCheckBox::indicator:checked {{background:{primary};border:3px solid {accent};width:12px;height:12px}}
-        QScrollArea {{background:transparent;border:none}}
+        QScrollArea,QWidget#page {{background:{bg};border:none}}
         QListView#choices {{background:{surface};border:1px solid {line};border-radius:12px;padding:6px 4px;outline:none}}
         QMenu {{padding:6px;border-radius:8px}}
         QMenu::item {{padding:7px 18px;border-radius:6px}}
@@ -212,5 +235,6 @@ def paint(win,ar):
     for b in win.findChildren(QPushButton):
         idx=b.property('glyph')
         if idx is not None:
+            if b.objectName()=='more':idx=8 if b.isChecked() else 7
             b.setIcon(symbol(idx,'white' if b.objectName()=='primary' else accent))
             b.setIconSize(QSize(20,20))
