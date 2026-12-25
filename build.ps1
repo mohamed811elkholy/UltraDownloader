@@ -59,7 +59,7 @@ Invoke-CheckedNative 'icon.py' { & $python icon.py }
 Invoke-CheckedNative 'pip check' { & $python -m pip check }
 
 Invoke-CheckedNative 'PyInstaller' {
-    & $python -m PyInstaller -y -w --collect-submodules gallery_dl --name 'Ultra Downloader' --icon ultra.ico --add-data 'ultra.ico;.' --add-data 'fonts;fonts' --add-data 'bin;bin' --exclude-module yt_dlp main.py *> build.log
+    & $python -m PyInstaller -y -w --collect-submodules gallery_dl --name 'Ultra Downloader' --icon ultra.ico --add-data 'ultra.ico;.' --add-data 'fonts;fonts' --add-data 'assets;assets' --add-data 'bin;bin' --exclude-module yt_dlp main.py *> build.log
 } -OnFailure {
     if (Test-Path -LiteralPath 'build.log') { Get-Content build.log -Tail 15 }
 }

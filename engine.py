@@ -1,34 +1,45 @@
 import sys,os,subprocess,json,re,time,threading,sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-import hashlib,shutil
+import hashlib,shutil,math
 ROOT=Path(getattr(sys,'_MEIPASS',Path(__file__).parent))
 BIN=ROOT/'bin'
-DATA=Path(os.getenv('ULTRA_DATA') or Path(os.environ['LOCALAPPDATA'])/'UltraDownloader')
+DATA=Path(os.getenv('ULTRA_DATA') or Path(os.getenv('LOCALAPPDATA') or Path.home())/'UltraDownloader')
 DATA.mkdir(parents=True,exist_ok=True)
 def valid(u):
     try:
         p=urlsplit(u)
         return bool(p.scheme in ('http','https') and p.hostname and p.username is None and (p.port is None or p.port>0) and not re.search(r'[\s\x00-\x1f\\]',u))
     except ValueError:return False
+def _host_is(host,*names):
+    return any(host==n or host.endswith('.'+n) for n in names)
 def identity(url,playlist=False):
     p=urlsplit(url)
-    if not playlist and p.hostname in ('youtu.be','www.youtube.com','youtube.com','m.youtube.com','music.youtube.com'):
+    host=(p.hostname or '').lower()
+    if playlist:
+        lst=parse_qs(p.query).get('list',[''])[0]
+        if _host_is(host,'youtube.com','youtu.be') and lst:return 'youtube-playlist:'+lst
+    if not playlist and _host_is(host,'youtube.com','youtu.be'):
         video=parse_qs(p.query).get('v',[''])[0]
-        if p.hostname=='youtu.be' or p.path.startswith(('/shorts/','/embed/','/live/')):
+        if host=='youtu.be' or p.path.startswith(('/shorts/','/embed/','/live/','/clip/')):
             video=p.path.rstrip('/').split('/')[-1]
         if re.fullmatch(r'[\w-]{11}',video):return 'youtube:'+video
-    host=(p.hostname or '').lower()
     m=re.search(r'/(?:video|photo)/(\d+)',p.path)
-    if host.endswith('tiktok.com') and m:return 'tiktok:'+m.group(1)
-    m=re.search(r'/(?:reel|p|tv)/([\w-]+)',p.path)
-    if host.endswith('instagram.com') and m:return 'instagram:'+m.group(1)
+    if _host_is(host,'tiktok.com') and m:return 'tiktok:'+m.group(1)
+    m=re.search(r'/(?:reel|reels|p|tv)/([\w-]+)',p.path)
+    if _host_is(host,'instagram.com') and m:return 'instagram:'+m.group(1)
     m=re.search(r'/status/(\d+)',p.path)
-    if host in ('x.com','twitter.com','www.x.com','www.twitter.com') and m:return 'x:'+m.group(1)
+    if _host_is(host,'x.com','twitter.com') and m:return 'x:'+m.group(1)
     video=parse_qs(p.query).get('v',[''])[0]
     m=re.search(r'/(?:reel|videos?)/(\d+)',p.path)
-    if host.endswith('facebook.com') and (video.isdigit() or m):return 'facebook:'+(video if video.isdigit() else m.group(1))
-    return url.partition('#')[0]
+    if _host_is(host,'facebook.com') and (video.isdigit() or m):return 'facebook:'+(video if video.isdigit() else m.group(1))
+    # Share/short links cannot be resolved to the canonical id offline;
+    # normalise them (host+path, no tracking) so the same share link at
+    # least dedupes against itself.
+    from urllib.parse import parse_qsl,urlencode
+    keep=[(k,v) for k,v in parse_qsl(p.query) if not k.startswith('utm_') and k not in ('fbclid','igsh','igshid','si','feature','sender_device','is_from_webapp','s','t')]
+    query=('?'+urlencode(keep)) if keep else ''
+    return f'{p.scheme}://{host}{p.path.rstrip("/") or "/"}{query}'
 def check_folder(folder):
     path=Path(folder)
     path.mkdir(parents=True,exist_ok=True)
@@ -53,22 +64,26 @@ def checked_output(file,destination,fmt):
 def normalize_job(raw,now=None):
     try:job=json.loads(raw) if isinstance(raw,(str,bytes)) else raw
     except (TypeError,ValueError):return None
-    if not isinstance(job,dict) or not isinstance(job.get('url'),str) or not job['url']:return None
+    if not isinstance(job,dict) or not isinstance(job.get('url'),str) or not valid(job['url']):return None
     opts=job.get('opts') if isinstance(job.get('opts'),dict) else {}
     defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MKV',height=0,subs=False,thumb=False,all=False,items='',clip='',cookies='')
     defaults.update({k:v for k,v in opts.items() if k in defaults})
-    defaults['dir']=str(defaults['dir'] or Path.home()/'Downloads'/'Ultra')
+    defaults['dir']=str(defaults['dir']) if isinstance(defaults['dir'],str) and defaults['dir'].strip() else str(Path.home()/'Downloads'/'Ultra')
     defaults['group']=safe_int(defaults['group'],1,0,2)
     defaults['rate']=safe_int(defaults['rate'],0,0,999999)
     defaults['height']=safe_int(defaults['height'],0,0,4320)
     if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos'):defaults['fmt']='MKV'
     for key in ('subs','thumb','all'):defaults[key]=bool(defaults[key])
-    for key in ('items','clip'):defaults[key]=str(defaults[key] or '')
+    defaults['items']=str(defaults['items'] or '')
+    if not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?(?:,[1-9]\d*(?:-[1-9]\d*)?)*',defaults['items']):defaults['items']=''
+    defaults['clip']=str(defaults['clip'] or '')
+    if not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',defaults['clip']) or defaults['clip'][:8]>=defaults['clip'][9:]:defaults['clip']=''
     if defaults['cookies'] not in ('','chrome','edge','firefox'):defaults['cookies']=''
     state=safe_int(job.get('state'),4,0,4)
     if state==1:state=0
     try:at=float(job.get('at'))
     except (TypeError,ValueError,OverflowError):at=time.time() if now is None else now
+    if not math.isfinite(at) or not 0<=at<=4102444800:at=time.time() if now is None else now
     return dict(url=job['url'],opts=defaults,title=str(job.get('title') or job['url']),state=state,at=at,detail=str(job.get('detail') or ''),file=str(job.get('file') or ''),tries=safe_int(job.get('tries'),0,0,99),error=str(job.get('error') or ''),silent=bool(job.get('silent')),partial=str(job.get('partial') or ''))
 
 def verify_media(file,fmt):
@@ -76,7 +91,7 @@ def verify_media(file,fmt):
     if not path.is_file() or not path.stat().st_size:raise ValueError('Empty or missing output')
     allowed={'.mp3','.wav','.m4a','.opus','.ogg','.flac'} if fmt in ('MP3','WAV') else {'.mkv','.mp4','.webm','.mov','.avi','.m4v','.ts'}
     if path.suffix.lower() not in allowed:raise ValueError('Unexpected output format: '+path.suffix)
-    result=subprocess.run([str(BIN/'ffprobe.exe'),'-v','error','-show_entries','stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration','-of','json',str(path)],capture_output=True,encoding='utf8',errors='replace',timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
+    result=subprocess.run([str(BIN/'ffprobe.exe'),'-v','error','-show_entries','stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration','-of','json',str(path)],capture_output=True,encoding='utf8',errors='replace',timeout=45,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode:raise ValueError('Unreadable media: '+result.stderr[-300:])
     data=json.loads(result.stdout)
     tracks={s.get('codec_type') for s in data.get('streams',[]) if s.get('codec_name') and not s.get('disposition',{}).get('attached_pic')}
@@ -88,9 +103,16 @@ def failure(msg,ar=True):
     rules=[
       ('no space left|disk full|not enough space|winerror 112','المساحة غير كافية. حرّر مساحة ثم استأنف التحميل.','Free disk space and resume.',False),
       ('permission denied|access is denied|winerror 5|winerror 32','تعذّرت الكتابة. راجع المجلد وأغلق الملف المفتوح.','Check folder permissions and close the file.',False),
+      ('sign in to confirm you.re not a bot|verify you are human|captcha','الموقع طالب تحقق إنك مش بوت. افتح الرابط في المتصفح وكمّل التحقق، وفعّل كوكيز المتصفح من الإعدادات.','The site wants a human check. Open the link in your browser, finish it, and enable browser cookies in Settings.',False),
+      ('geo.restricted|not available in your country|blocked in your country|not available from your location','المحتوى غير متاح في منطقتك.','Not available in your region.',False),
+      ('ssl|certificate|tlsv1|handshake','مشكلة شهادة/تشفير في الاتصال بالمصدر. راجع ساعة الجهاز وأي VPN أو بروكسي.','TLS/certificate problem reaching the source. Check the device clock and any VPN/proxy.',False),
+      ('name or service not known|nodename nor servname|getaddrinfo failed|failed to resolve|temporary failure in name resolution','تعذّر الوصول لاسم الموقع (DNS). اتأكد من النت وجرّب تاني.','DNS lookup failed. Check your connection and retry.',True),
+      ('http error 416|requested range not satisfiable','ملف الاستئناف الجزئي غير صالح. هيتحذف ويبدأ التحميل من الأول عند الاستكمال.','The partial resume file is invalid; it will be discarded and restarted on resume.',False),
+      ('winerror 206|filename or extension is too long','مسار الحفظ طويل زيادة. اختر مجلد حفظ أقرب لجذر القرص.','Save path is too long. Pick a folder closer to the drive root.',False),
+      ('ffmpeg exited|postprocessing|conversion failed|error opening output','فشلت معالجة ffmpeg للملف. جرّب صيغة MKV وأفضل جودة.','ffmpeg post-processing failed. Try MKV with Best quality.',False),
       ('drm|protected content','المحتوى محمي ولا يمكن تنزيله.','Protected media cannot be downloaded.',False),
-      ('private video|sign in|login required|members.only|http error 401|geo.restricted|not available in your country','المحتوى يتطلب صلاحية أو غير متاح في منطقتك.','Access or regional restriction.',False),
-      ('unsupported url|invalid url|http error 404|video unavailable','الرابط غير مدعوم أو المحتوى غير متاح.','Unsupported link or unavailable media.',False),
+      ('private video|sign in|login required|members.only|http error 401','المحتوى يتطلب صلاحية أو غير متاح في منطقتك.','Access or regional restriction.',False),
+      ('unsupported url|invalid url|http error 404|httperror: 404|video unavailable|this post is unavailable','الرابط غير مدعوم أو المحتوى غير متاح.','Unsupported link or unavailable media.',False),
       ('requested format|no video formats|unexpected output format|not supported in container|could not write header','الصيغة أو الدقة غير متاحة. جرّب MKV وأفضل جودة.','Try MKV with Best quality.',False),
       ('unreadable media|empty or missing output|required stream missing','لم يجتز الملف فحص الوسائط. راجع الملف قبل إعادة التحميل.','Output validation failed. Check the file before retrying.',False),
       ('http error 429|too many requests','الموقع يطلب الانتظار. حاول لاحقًا.','Rate limited. Try later.',False),
@@ -140,12 +162,24 @@ def download_variants(u,cookies=''):
     return [0]
 def output_key(u,o):
     return hashlib.sha256(identity(u,o['all']).encode()).hexdigest()[:10]
+def variant_label(o):
+    fmt=o['fmt']
+    label=fmt+('-'+str(o['height'])+'p' if o['height'] and fmt not in ('MP3','WAV') else '')
+    if o['clip']:label+=' '+o['clip'].replace(':','_')
+    return label
 def existing_outputs(destination,u,o):
     root=Path(destination)
     if not root.is_dir():return []
+    tag='['+variant_label(o)+' '+output_key(u,o)+']'
     found=[]
+    scanned=0
     for candidate in root.rglob('*'+output_key(u,o)+'*'):
-        if not candidate.is_file() or candidate.suffix.lower() in ('.part','.ytdl','.temp'):continue
+        scanned+=1
+        if scanned>4000:break
+        name=candidate.name
+        if tag not in name:continue
+        if re.search(r'\.f\d+\.|\.temp\.|\.part$|\.ytdl$',name,re.I):continue
+        if not candidate.is_file():continue
         try:found.append(checked_output(candidate,root,o['fmt']))
         except Exception:continue
     return found
@@ -155,34 +189,43 @@ def error_lines(logs):
     return '\n'.join(errors[-6:] or lines[-8:])
 def command(u,o,variant=0):
     a=base()+site_args(u,variant,o.get('cookies',''))+['--newline','--continue','--no-overwrites','--windows-filenames','--trim-filenames','145','--abort-on-unavailable-fragments','--no-simulate','--progress','--progress-template','download:PROG %(progress._percent_str)s | %(progress._total_bytes_str)s %(progress._total_bytes_estimate_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s','--print','before_dl:NAME %(title)s','--print','after_move:FILE %(filepath)s']
-    folder=['','%(extractor_key)s/','%(channel,uploader|Other)s/'][o['group']]
+    folder=['','%(extractor_key)s/','%(channel,uploader|Other).40s/'][o['group']]
     fmt=o['fmt']
-    variant=fmt+('-'+str(o['height'])+'p' if o['height'] and fmt not in ('MP3','WAV') else '')
-    if o['clip']:variant+=' '+o['clip'].replace(':','_')
-    key=output_key(u,o)
-    suffix=' ['+variant+' '+key+']'
-    a+=['-P',o['dir'],'-o',folder+'%(title).82s [%(id).24s]'+suffix+'.%(ext)s',
+    suffix=' ['+variant_label(o)+' '+output_key(u,o)+']'
+    a+=['-P',o['dir'],'-o',folder+'%(title).70s [%(id).24s]'+suffix+'.%(ext)s',
         '--retry-sleep','http:exp=1:15','--retry-sleep','fragment:exp=1:12','--progress-delta','0.5']
     if fmt in ('MP3','WAV'):a+=['-f','ba/b','-x','--audio-format',fmt.lower(),'--audio-quality','0']
     else:
         h=o['height']
-        filt=f'[height<=?{h}]' if h else ''
+        filt=f'[height<={h}]' if h else ''
+        # Strict cap first; if nothing fits under it, fall back to the
+        # closest available height instead of failing outright. Unknown
+        # heights are not waved through the cap.
         f='bv*'+filt+'+ba/b'+filt+'/bv'+filt
+        if h:f+='/bv*+ba/b/bv'
         if fmt=='MP4':
             f='bv[ext=mp4]'+filt+'+ba[ext=m4a]/b[ext=mp4]'+filt+'/'+f
-        if fmt=='WEBM':f='bv[ext=webm]'+filt+'+ba[ext=webm]/b[ext=webm]'+filt+'/bv[ext=webm]'+filt
-        a+=['-f',f,'-S','res,fps,hdr,br','--merge-output-format',fmt.lower(),'--remux-video',fmt.lower()]
-    if o['subs']:a+=['--write-subs','--sub-langs','ar.*,en.*']
+        if fmt=='WEBM':
+            f='bv[ext=webm]'+filt+'+ba[ext=webm]/b[ext=webm]'+filt+'/bv[ext=webm]'+filt+'/'+f
+        sort='res,fps,hdr,br' if not h else f'height~{h},fps,hdr,br'
+        a+=['-f',f,'-S',sort,'--merge-output-format',fmt.lower()]
+        # WEBM from an MP4-only source needs a real recode; remuxing
+        # H.264 into WebM is invalid and would fail after downloading.
+        a+=['--recode-video','webm'] if fmt=='WEBM' else ['--remux-video',fmt.lower()]
+    if o['subs']:a+=['--write-subs','--write-auto-subs','--sub-langs','ar.*,en.*']
     if o['thumb']:a+=['--write-thumbnail']
     if o['items']:a+=['-I',o['items']]
     if o['clip']:a+=['--download-sections','*'+o['clip']]
     if o['rate']:a+=['-r',str(o['rate'])+'K']
     return a+['--yes-playlist' if o['all'] else '--no-playlist','--',u]
 def launch(args):
-    return subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW,env=dict(os.environ,PATH=str(BIN)+os.pathsep+os.environ['PATH']))
+    return subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=dict(os.environ,PATH=str(BIN)+os.pathsep+os.environ.get('PATH','')))
 def stop(p):
     if p and p.poll() is None:
-        subprocess.run(['taskkill','/T','/F','/PID',str(p.pid)],creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
+        try:subprocess.run(['taskkill','/T','/F','/PID',str(p.pid)],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True,timeout=10)
+        except Exception:
+            try:p.kill()
+            except Exception:pass
 def sizes(n):return f'{n/1048576:.1f} MB' if n else '—'
 def inspect_url(u,playlist,cookies=''):
     a=base()+site_args(u,0,cookies)+['--no-warnings','-J']+(['--flat-playlist','--yes-playlist'] if playlist else ['--no-playlist'])
@@ -194,7 +237,7 @@ def inspect_url(u,playlist,cookies=''):
     if p.returncode:raise ValueError(s[-800:])
     d=json.loads(s)
     rows=[]
-    for i,e in enumerate(d.get('entries') or [],1):
+    for i,e in enumerate((d.get('entries') or [])[:500],1):
         if e:rows.append(f"{i}   {e.get('title')}   {e.get('duration_string','')}")
     for f in d.get('formats',[]):
         rows.append('   '.join(str(f.get(k) or '—') for k in ['format_id','ext','resolution','fps','dynamic_range','vcodec','acodec'])+'   '+(sizes(f['filesize']) if f.get('filesize') else '~'+sizes(f.get('filesize_approx'))))
@@ -202,6 +245,8 @@ def inspect_url(u,playlist,cookies=''):
     if valid(d.get('thumbnail') or ''):
         try:
             import requests
-            with requests.get(d['thumbnail'],stream=True,timeout=6) as r:pic=r.raw.read(4000000)
+            with requests.get(d['thumbnail'],stream=True,timeout=6) as r:
+                if r.status_code==200 and r.headers.get('Content-Type','').startswith('image/'):
+                    pic=r.raw.read(2000000)
         except Exception:pass
     return (str(d.get('title')),str(d.get('duration_string') or '')+'   '+sizes(d.get('filesize') or d.get('filesize_approx')),rows,pic)

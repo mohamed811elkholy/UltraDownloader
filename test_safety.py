@@ -102,3 +102,35 @@ with tempfile.TemporaryDirectory() as temp:
     mkv = root / 'clip.mkv'; mkv.write_bytes(b'video')
     assert checked_output(mkv, root, 'MP4') == str(mkv.resolve())
 print('Download audit checks passed')
+
+# --- Deep-test round: identity host safety, corrupt records, exact
+# output matching, failure ordering, WEBM fallback, height cap ---
+from engine import variant_label
+assert identity('https://eviltiktok.com/@a/video/123') != 'tiktok:123'
+assert identity('https://www.instagram.com/reels/AbC-1/') == 'instagram:AbC-1'
+assert identity('https://mobile.twitter.com/a/status/999') == 'x:999'
+assert identity('https://www.tiktok.com/@a/video/123?is_from_webapp=1&sender_device=pc') == 'tiktok:123'
+assert identity('https://example.org/v?utm_source=x&id=7') == identity('https://example.org/v?id=7')
+assert normalize_job('{"url":"file:///etc/passwd"}') is None
+job = normalize_job('{"url":"https://example.org","at":"inf","opts":{"items":"0","clip":"99:99:99-00:00:01"}}', now=42)
+assert job['at'] == 42 and job['opts']['items'] == '' and job['opts']['clip'] == ''
+assert 'تحقق' in failure("ERROR: Sign in to confirm you're not a bot")[0]
+assert not failure('ERROR: SSL: CERTIFICATE_VERIFY_FAILED')[1]
+assert not failure('ERROR: HTTP Error 416: Requested Range Not Satisfiable')[1]
+assert 'طويل' in failure('OSError: [WinError 206] The filename or extension is too long')[0]
+assert not failure('ERROR: ffmpeg exited with code 1')[1]
+opts = dict(dir='/tmp/dl', group=0, rate=0, fmt='WEBM', height=480, subs=False, thumb=False, all=False, items='', clip='', cookies='')
+cmd = command('https://example.org/v.mp4', opts)
+assert '--recode-video' in cmd and any('bv*+ba' in x for x in cmd)
+assert not any('height<=?' in x for x in cmd)
+assert variant_label(opts) == 'WEBM-480p'
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    job_opts = dict(dir=temp, group=0, rate=0, fmt='MP4', height=720, subs=False, thumb=False, all=False, items='', clip='', cookies='')
+    key = output_key(tt, job_opts)
+    wrong = root / f'Title [123] [MKV {key}].mkv'; wrong.write_bytes(b'video')
+    intermediate = root / f'Title [123] [MP4-720p {key}].f137.mp4'; intermediate.write_bytes(b'video')
+    assert existing_outputs(root, tt, job_opts) == []
+    right = root / f'Title [123] [MP4-720p {key}].mp4'; right.write_bytes(b'video')
+    assert existing_outputs(root, tt, job_opts) == [str(right.resolve())]
+print('Deep-test checks passed')
