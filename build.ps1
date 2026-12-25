@@ -36,6 +36,22 @@ if (-not (Test-Path -LiteralPath $python)) {
 # mistaken for a fresh one.
 Remove-Item -LiteralPath 'Portable.zip', 'Setup.exe' -Force -ErrorAction SilentlyContinue
 
+# The bundled tools are not in git, so verify them before building: a
+# missing ffmpeg/deno or a yt-dlp build without curl_cffi impersonation
+# would otherwise ship silently and fail only on the user's machine.
+foreach ($tool in 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'deno.exe') {
+    if (-not (Test-Path -LiteralPath (Join-Path 'bin' $tool))) {
+        throw "Missing bin\$tool - restore the bin folder before building"
+    }
+}
+$ytVersion = & 'bin\yt-dlp.exe' --ignore-config --version
+if ($LASTEXITCODE -ne 0) { throw 'bin\yt-dlp.exe --version failed' }
+$targets = & 'bin\yt-dlp.exe' --ignore-config --list-impersonate-targets | Out-String
+if ($LASTEXITCODE -ne 0 -or $targets -notmatch 'Chrome' -or $targets -match 'Chrome[^\r\n]*unavailable') {
+    throw 'bin\yt-dlp.exe has no available Chrome impersonation target (curl_cffi missing). Replace it with the official standalone yt-dlp.exe release.'
+}
+Write-Host "Bundled yt-dlp $ytVersion with Chrome impersonation available"
+
 Invoke-CheckedNative 'icon.py' { & $python icon.py }
 
 # requirements.txt is the pinned source of truth. Never rewrite it during a

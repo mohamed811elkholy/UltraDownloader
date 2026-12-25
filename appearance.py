@@ -187,7 +187,18 @@ def paint(win,ar):
             background:{surface};border:1px solid {line};border-radius:9px;padding:7px;
             selection-background-color:{primary};selection-color:white;gridline-color:{line}}}
         QPlainTextEdit#urls {{background:{bg};padding:12px}}
-        QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus {{border-color:{accent}}}
+        QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QAbstractSpinBox:focus {{border-color:{accent}}}
+        QAbstractSpinBox {{padding:7px 38px 7px 12px;min-height:30px}}
+        QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {{
+            subcontrol-origin:border;subcontrol-position:right;width:27px;
+            background:{tint};border-left:1px solid {line}}}
+        QAbstractSpinBox::up-button {{border-top-right-radius:9px;border-bottom:1px solid {line}}}
+        QAbstractSpinBox::down-button {{border-bottom-right-radius:9px}}
+        QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {{background:{line}}}
+        QAbstractSpinBox::up-arrow {{image:none;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:7px solid {accent}}}
+        QAbstractSpinBox::down-arrow {{image:none;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid {accent}}}
+        QAbstractSpinBox::up-arrow:disabled {{border-bottom-color:{muted}}}
+        QAbstractSpinBox::down-arrow:disabled {{border-top-color:{muted}}}
         QTableWidget {{background:{surface};border:1px solid {line};border-radius:12px;padding:0;outline:0;selection-background-color:{tint};selection-color:{accent}}}
         QTableWidget::item {{padding:0px 9px;border-bottom:1px solid {line}}}
         QTableWidget::item:hover {{background:{tint}}}

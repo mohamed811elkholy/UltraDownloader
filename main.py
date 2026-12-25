@@ -44,6 +44,12 @@ def spin(maximum,value=0):
     w=QSpinBox()
     w.setRange(0,maximum)
     w.setValue(value)
+    w.setLayoutDirection(Qt.LeftToRight)
+    w.setAlignment(Qt.AlignCenter)
+    w.setMinimumHeight(46)
+    w.setMinimumWidth(118)
+    w.setButtonSymbols(QAbstractSpinBox.UpDownArrows)
+    w.setKeyboardTracking(False)
     return w
 def check(key,label):
     w=QCheckBox(label)
@@ -255,7 +261,11 @@ class Window(QMainWindow):
         self.rate=spin(999999,safe_int(get('rate',0),0,0,999999))
         for key,w,sig in [('limit',self.limit,self.limit.valueChanged),('rate',self.rate,self.rate.valueChanged),('group',self.group,self.group.currentIndexChanged)]:
             sig.connect(lambda n,k=key:prefs.setValue(k,n))
-        row(s,self.group,t('التزامن','Concurrent'),self.limit,t('لكل مهمة KiB/s • 0 بلا حد','KiB/s per job • 0 unlimited'),self.rate)
+        row(s,self.group,t('التزامن','Concurrent'),self.limit,t('السرعة لكل مهمة','Rate per job'),self.rate,style.label('KiB/s'),style.label(t('0 = بلا حد','0 = unlimited')))
+        self.cookies=combo([t('بدون كوكيز','No cookies'),'Chrome','Edge','Firefox'])
+        self.cookies.setCurrentIndex(safe_int(get('cookies',0),0,0,3))
+        self.cookies.currentIndexChanged.connect(lambda n:prefs.setValue('cookies',n))
+        row(s,t('كوكيز المتصفح للمواقع اللي بتطلب تسجيل دخول','Browser cookies for login-walled sites'),self.cookies,style.label(t('اختياري — بيقرأ جلسة المتصفح المختار بس','Optional — reads only the chosen browser session')))
         self.dark=check('dark',t('الوضع الليلي','Dark mode'))
         self.dark.toggled.connect(self.theme)
         self.monitor=check('monitor',t('التقاط الروابط المنسوخة','Capture copied links'))
@@ -350,8 +360,13 @@ class Window(QMainWindow):
         prefs.setValue('release',u)
         self.work(lambda:'Installed 1.2.0 • Latest '+str(requests.get(u,timeout=10).json()['version']))
     def updateEngine(self):
+        if self.active:raise ValueError(t('أوقف التحميلات الشغالة الأول قبل تحديث yt-dlp','Pause running downloads before updating yt-dlp'))
         p=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','-U'])
-        return p.communicate()[0][-350:]
+        out=p.communicate()[0]
+        version=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','--version']).communicate()[0].strip()
+        targets=launch([str(BIN/'yt-dlp.exe'),'--ignore-config','--list-impersonate-targets']).communicate()[0]
+        note=t('محاكاة المتصفح متاحة','Browser impersonation available') if 'Chrome' in targets and 'unavailable' not in targets.split('Chrome')[1].splitlines()[0] else t('تحذير: محاكاة المتصفح غير متاحة في نسخة yt-dlp دي','Warning: impersonation unavailable in this yt-dlp build')
+        return (out[-300:]+'\nyt-dlp '+version+' • '+note).strip()
     def work(self,fn,kind='note'):
         def run():
             try:self.eventData.emit((kind,fn() or 'OK'))
@@ -370,7 +385,7 @@ class Window(QMainWindow):
         self.info.clear()
         self.note('…')
         def run():
-            try:self.eventData.emit(('info',inspect_url(u,play),seq))
+            try:self.eventData.emit(('info',inspect_url(u,play,['','chrome','edge','firefox'][self.cookies.currentIndex()]),seq))
             except Exception as e:self.eventData.emit(('error',str(e),seq))
         background(run)
     def receive(self,event):
@@ -416,12 +431,16 @@ class Window(QMainWindow):
                             j['detail']+=t(f" إعادة تلقائية ({j['tries']}/3) بعد {20*j['tries']} ثانية.",f" Retrying ({j['tries']}/3) in {20*j['tries']}s.")
                         else:self.tray.showMessage(t('تعذّر التحميل','Failed'),summary)
                     else:
-                        j.update(state=3,error='',detail='100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
+                        partial=j.get('partial','')
+                        detail=('100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
+                        if partial:detail=t('اكتمل جزئيًا — ','Completed partially — ')+failure(partial,ar)[0]
+                        j.update(state=3,error=partial,detail=detail)
                         self.tray.showMessage(t('اكتمل التحميل','Completed'),j['title'])
                 self.save(d)
                 self.refresh()
             elif j['state']==1:
-                if k=='file':
+                if k=='partial':j['partial']=value
+                elif k=='file':
                     j['file']=value
                     if self.drive.isChecked():self.work(lambda:upload(value))
                 else:j[k]=value
@@ -437,7 +456,7 @@ class Window(QMainWindow):
         clip='' if remote else self.clip.text().strip()
         if items and not re.fullmatch(r'\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*',items):return self.note('1,3-6')
         if clip and (not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',clip) or clip[:8]>=clip[9:]):return self.note('00:00:10-00:01:30')
-        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),fmt='MKV' if best else self.fmt.currentText(),height=0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1]),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip)
+        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt='MKV' if best else self.fmt.currentText(),height=0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1]),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip)
         if o['fmt'] in ('MP3','WAV','Photos'):o['height']=0
         if o['fmt']=='Photos' and (clip or items or o['all']):
             return self.note(t('ألغِ القص واختيار القائمة عند تحميل الصور','Clear clip and playlist options for photos'))
@@ -445,11 +464,11 @@ class Window(QMainWindow):
         duplicate=[]
         for u in lines:
             key=identity(u,o['all'])
-            if any(identity(j['url'],j['opts']['all'])==key and all(o[k]==j['opts'][k] for k in ('fmt','clip','items','all','height','subs','thumb','dir','group')) and (j['state']!=3 or Path(j['file']).is_file()) for j in self.jobs.values()):
+            if any(identity(j['url'],j['opts']['all'])==key and all(o[k]==j['opts'].get(k) for k in ('fmt','clip','items','all','height','subs','thumb','dir','group','rate','cookies')) and (j['state']!=3 or Path(j['file']).is_file()) for j in self.jobs.values()):
                 duplicate.append(u)
                 continue
             i=max(self.jobs,default=0)+1
-            self.jobs[i]=dict(url=u,opts=o,title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',tries=0)
+            self.jobs[i]=dict(url=u,opts=o,title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',tries=0,error='',partial='',silent=False)
             self.save(i)
             added+=1
         self.refresh()
@@ -470,7 +489,7 @@ class Window(QMainWindow):
             if len(self.active)>=self.limit.value():break
             j=self.jobs[i]
             if j['state']==0 and j['at']<=time.time() and i not in self.active:
-                j.update(state=1,detail=t('جارٍ الاتصال…','Connecting…'),silent=False,error='')
+                j.update(state=1,detail=t('جارٍ الاتصال…','Connecting…'),silent=False,error='',partial='')
                 self.save(i)
                 handle=self.active[i]=[None,False]
                 background(self.download,i,j,handle)
@@ -479,54 +498,78 @@ class Window(QMainWindow):
         try:self.eventData.emit(('bot',messages(uid,off)))
         except Exception as e:self.eventData.emit(('boterr',str(e)))
     def download(self,i,j,handle):
-        logs=deque(maxlen=8)
+        logs=deque(maxlen=40)
         try:
             check_folder(j['opts']['dir'])
             photos=j['opts']['fmt']=='Photos'
-            if photos:
-                folder=Path(j['opts']['dir'])/'Photos'/str(i)
-                folder.mkdir(parents=True,exist_ok=True)
-                args=[sys.executable]+([] if getattr(sys,'frozen',False) else [__file__])
-                args+=['--photos',str(folder),j['url']]
-            else:args=command(j['url'],j['opts'])
-            p=handle[0]=launch(args)
-            if handle[1]:stop(p)
+            folder=Path(j['opts']['dir'])/'Photos'/str(i) if photos else None
+            if photos:folder.mkdir(parents=True,exist_ok=True)
+            destination=folder if photos else j['opts']['dir']
+            variants=[0] if photos else download_variants(j['url'],j['opts'].get('cookies',''))
             found=False
             bad=[]
             emitted=set()
-            destination=folder if photos else j['opts']['dir']
-            for line in p.stdout:
-                tag,_,v=line.strip().partition(' ')
-                if tag=='PROG':self.eventData.emit(('detail',i,' '.join(v.replace('N/A','').split())))
-                elif tag=='NAME':self.eventData.emit(('title',i,v))
-                elif tag=='FILE':
-                    self.eventData.emit(('detail',i,t('جارٍ فحص الملف…','Checking file…')))
-                    try:
-                        path=checked_output(v,destination,j['opts']['fmt'])
-                        if not photos and not verify_media(path,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
-                    except Exception as err:
-                        bad.append(str(err))
-                        continue
-                    found=True
-                    if path not in emitted:
-                        emitted.add(path)
-                        self.eventData.emit(('file',i,path))
-                elif line.strip():logs.append(line.strip())
-            code=p.wait()
-            if photos:
-                log=folder/'photos.log'
-                if log.is_file():logs.extend(log.read_text(encoding='utf8',errors='replace').splitlines())
-                for candidate in folder.rglob('*'):
-                    if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
-                        try:path=checked_output(candidate,folder,'Photos')
+            code=1
+            def accept(path):
+                nonlocal found
+                found=True
+                if path not in emitted:
+                    emitted.add(path)
+                    self.eventData.emit(('file',i,path))
+            for variant in variants:
+                if handle[1]:break
+                if photos:
+                    args=[sys.executable]+([] if getattr(sys,'frozen',False) else [__file__])
+                    args+=['--photos',str(folder),j['url']]
+                else:args=command(j['url'],j['opts'],variant)
+                if variant:self.eventData.emit(('detail',i,t('جارٍ تجربة طريقة اتصال بديلة…','Trying an alternate connection method…')))
+                p=handle[0]=launch(args)
+                if handle[1]:stop(p)
+                for line in p.stdout:
+                    tag,_,v=line.strip().partition(' ')
+                    if tag=='PROG':self.eventData.emit(('detail',i,' '.join(v.replace('N/A','').split())))
+                    elif tag=='NAME':self.eventData.emit(('title',i,v))
+                    elif tag=='FILE':
+                        self.eventData.emit(('detail',i,t('جارٍ فحص الملف…','Checking file…')))
+                        try:
+                            path=checked_output(v,destination,j['opts']['fmt'])
+                            if not photos and not verify_media(path,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
                         except Exception as err:
                             bad.append(str(err))
                             continue
-                        found=True
-                        if path not in emitted:
-                            emitted.add(path)
-                            self.eventData.emit(('file',i,path))
-            error='' if found and (code==0 or bad) else (bad[-1] if bad else ('\n'.join(logs) or 'No media'))
+                        accept(path)
+                    elif line.strip():logs.append(line.strip())
+                code=p.wait()
+                if photos:
+                    log=folder/'photos.log'
+                    if log.is_file():logs.extend(log.read_text(encoding='utf8',errors='replace').splitlines()[-40:])
+                    for candidate in folder.rglob('*'):
+                        if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
+                            try:path=checked_output(candidate,folder,'Photos')
+                            except Exception as err:
+                                bad.append(str(err))
+                                continue
+                            accept(path)
+                elif not found:
+                    # Resume / --no-overwrites / playlist partials: a finished
+                    # file from an earlier attempt may produce no FILE line.
+                    for path in existing_outputs(destination,j['url'],j['opts']):
+                        try:
+                            if not verify_media(path,j['opts']['fmt']):self.eventData.emit(('silent',i,True))
+                        except Exception as err:
+                            bad.append(str(err))
+                            continue
+                        accept(path)
+                if found or handle[1]:break
+                # Only site-block / network failures are worth another
+                # connection method; login, format, disk etc. would repeat.
+                if not re.search(r'403|412|blocked|captcha|unexpected response|unable to (?:extract|download)|timed out|timeout|connection|impersonate',error_lines(logs),re.I):break
+            if found:
+                partial=error_lines(logs) if code else ''
+                if bad:partial=(partial+'\n' if partial else '')+'\n'.join(bad[-3:])
+                if partial and (code or bad):self.eventData.emit(('partial',i,partial))
+                error=''
+            else:error=bad[-1] if bad and not logs else (error_lines(logs) or 'No media')
         except Exception as e:error=str(e)
         self.eventData.emit(('end',i,error))
     def resetOrAdd(self,table):
@@ -585,7 +628,7 @@ class Window(QMainWindow):
         changed=0
         for i,j in list(self.jobs.items()):
             if j['state']==2 and i not in self.active:
-                j.update(state=0,at=time.time())
+                j.update(state=0,at=time.time(),tries=0)
                 self.save(i)
                 changed+=1
         if changed:self.note(t('تم استكمال الكل','Resumed all')+f' ({changed})')

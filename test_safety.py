@@ -44,10 +44,61 @@ with tempfile.TemporaryDirectory() as temp:
 print('Safety checks passed')
 
 from engine import failure, site_args
-assert site_args('https://vt.tiktok.com/abc/') == ['--impersonate', 'chrome']
+assert site_args('https://vt.tiktok.com/abc/')[:2] == ['--impersonate', 'chrome']
 assert site_args('https://www.facebook.com/share/v/abc') == ['--impersonate', 'chrome']
 assert site_args('https://www.youtube.com/watch?v=abc') == []
 assert not failure('ERROR: [TikTok] HTTP Error 403: Forbidden')[1]
 assert not failure('ERROR: [facebook] No video found')[1]
 assert failure('Connection timed out')[1]
 print('Site and failure checks passed')
+
+from engine import command, download_variants, error_lines, existing_outputs, identity
+# Identity / duplicate detection across share-link spellings
+assert identity('https://www.tiktok.com/@a/video/123?is_from_webapp=1') == identity('https://www.tiktok.com/@b/video/123')
+assert identity('https://www.instagram.com/reel/AbC-1/?igsh=x') == 'instagram:AbC-1'
+assert identity('https://x.com/a/status/999?s=20') == 'x:999'
+assert identity('https://www.facebook.com/watch/?v=555') == 'facebook:555'
+# Connection variants: TikTok tries impersonate, UA workaround, plain;
+# with cookies the fixed UA is skipped (session is UA-bound).
+tt = 'https://www.tiktok.com/@a/video/123'
+assert download_variants(tt) == [0, 1, 2]
+assert download_variants(tt, 'chrome') == [0, 2]
+assert download_variants('https://example.org/v.mp4') == [0]
+assert '--impersonate' in site_args(tt, 0)
+assert any(a.startswith('User-Agent:') for a in site_args(tt, 1))
+assert site_args(tt, 2) == ['--retries', '2', '--extractor-retries', '1']
+assert '--cookies-from-browser' in site_args(tt, 0, 'edge')
+assert not any(a.startswith('User-Agent:') for a in site_args(tt, 1, 'edge'))
+# Command shape for formats / clip / playlist / rate
+opts = dict(dir='/tmp/dl', group=1, rate=500, fmt='MP4', height=720, subs=True, thumb=True, all=False, items='', clip='00:00:10-00:01:30', cookies='')
+cmd = command('https://www.youtube.com/watch?v=abcdefghijk', opts)
+assert '--download-sections' in cmd and '-r' in cmd and '500K' in cmd
+assert '--write-subs' in cmd and '--write-thumbnail' in cmd and '--no-playlist' in cmd
+opts.update(fmt='MP3', height=0, clip='', all=True, items='1,3-6')
+cmd = command('https://www.youtube.com/playlist?list=x', opts)
+assert '--audio-format' in cmd and '--yes-playlist' in cmd and '-I' in cmd
+# Failure classification: real causes, no retry for login/blocked/unknown
+assert not failure('ERROR: [TikTok] Unable to download webpage: HTTP Error 403: Forbidden')[1]
+assert '403' in failure('ERROR: HTTP Error 403: Forbidden')[0]
+assert not failure('ERROR: [TikTok] Fresh cookies are needed')[1]
+assert not failure('ERROR: Could not copy Chrome cookie database')[1]
+assert not failure('ERROR: ffmpeg not found')[1]
+assert not failure('yt-dlp: error: unrecognized arguments: --impersonate')[1]
+assert failure('ERROR: Unable to download webpage: HTTP Error 503')[1]
+assert not failure('ERROR: something entirely new')[1]
+# Raw error lines survive for Details
+assert error_lines(['[download] 10%', 'ERROR: [TikTok] HTTP Error 403', 'trailing']) == 'ERROR: [TikTok] HTTP Error 403'
+# Existing finished output is found on resume even with no FILE line,
+# and .part files are ignored.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    from engine import output_key
+    job_opts = dict(dir=temp, group=0, rate=0, fmt='MP4', height=0, subs=False, thumb=False, all=False, items='', clip='', cookies='')
+    done = root / f'Title [123] [MP4 {output_key(tt, job_opts)}].mp4'
+    done.write_bytes(b'video')
+    (root / f'Other [MP4 {output_key(tt, job_opts)}].mp4.part').write_bytes(b'partial')
+    assert existing_outputs(root, tt, job_opts) == [str(done.resolve())]
+    # A valid MKV container is accepted when MP4 remux was requested.
+    mkv = root / 'clip.mkv'; mkv.write_bytes(b'video')
+    assert checked_output(mkv, root, 'MP4') == str(mkv.resolve())
+print('Download audit checks passed')
