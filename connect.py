@@ -72,6 +72,85 @@ def upload(path):
         finally:
             try:secret('drive',cred.to_json())
             except Exception:pass
+TELEGRAM_LIMIT=50_000_000  # Bot API send limit for bots (50 MB)
+VIDEO_EXTENSIONS={'.mp4','.mov','.m4v'}
+def _bot_token(token):
+    # Explicit token is for tests; normally the DPAPI-encrypted saved one.
+    # The token must never appear in logs or error messages.
+    token=secret('bot') if token is None else token
+    return token if isinstance(token,str) and re.fullmatch(r'\d+:[\w-]+',token.strip()) else ''
+def _telegram_call(token,method,data=None,files=None,timeout=30):
+    try:
+        reply=requests.post('https://api.telegram.org/bot'+token+'/'+method,data=data,files=files,timeout=timeout)
+        ok=reply.status_code==200 and reply.json().get('ok') is True
+    except Exception:
+        raise ValueError('Telegram request failed') from None
+    if not ok:raise ValueError('Telegram request failed')
+def send_message(uid,text,token=None):
+    """Send a plain status message; returns False when the bot is not
+    configured (no/invalid token or user id) instead of raising."""
+    token=_bot_token(token)
+    if not token or not str(uid).isdecimal():return False
+    _telegram_call(token,'sendMessage',{'chat_id':str(uid),'text':str(text)[:4096]})
+    return True
+def send_file(uid,path,token=None,caption=''):
+    """Send one downloaded file to the owner. Returns 'sent', 'too_large'
+    (over the 50 MB bot limit, nothing attempted) or 'disabled'.
+    Raises a generic ValueError on send failure (never containing the
+    token); the download job itself must not fail because of this."""
+    token=_bot_token(token)
+    if not token or not str(uid).isdecimal():return 'disabled'
+    path=Path(path)
+    if not path.is_file() or not path.stat().st_size:raise ValueError('Telegram send failed')
+    if path.stat().st_size>TELEGRAM_LIMIT:return 'too_large'
+    video=path.suffix.lower() in VIDEO_EXTENSIONS
+    method='sendVideo' if video else 'sendDocument'
+    field='video' if video else 'document'
+    data={'chat_id':str(uid)}
+    if caption:data['caption']=str(caption)[:1024]
+    if video:data['supports_streaming']='true'
+    try:
+        with open(path,'rb') as handle:
+            _telegram_call(token,method,data,{field:(path.name,handle)},timeout=600)
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError('Telegram send failed') from None
+    return 'sent'
+def telegram_result(uid,paths,title='',token=None):
+    """Deliver a finished bot job: send each file (max 10, e.g. Photos),
+    and message the owner about anything too large or failed. Never
+    raises, so a Telegram problem cannot fail the download job.
+    Returns a small status dict for tests/logging."""
+    token=_bot_token(token)
+    result=dict(sent=0,too_large=0,failed=0,skipped=0)
+    if not token or not str(uid).isdecimal():return result
+    paths=[str(p) for p in (paths or []) if p]
+    caption='اكتمل التحميل ✅'+(('\n'+str(title)) if title and title not in paths else '')
+    for index,path in enumerate(paths):
+        if index>=10:
+            result['skipped']=len(paths)-index
+            break
+        try:
+            status=send_file(uid,path,token,caption if index==0 else '')
+        except Exception:
+            status='failed'
+        result[status if status in result else 'failed']+=1
+        if status=='too_large':
+            try:size=Path(path).stat().st_size/1_000_000
+            except OSError:size=0
+            try:send_message(uid,f'اكتمل التحميل على اللاب ✅ لكن الملف حجمه {size:.1f} MB، أكبر من حد Telegram للبوتات (50 MB)، فمش هقدر أبعته هنا. هتلاقيه في مجلد الحفظ على اللاب.',token)
+            except Exception:pass
+    if result['failed']:
+        try:send_message(uid,'اكتمل التحميل على اللاب ✅ لكن إرسال الملف إلى Telegram فشل. هتلاقي الملف في مجلد الحفظ على اللاب.',token)
+        except Exception:pass
+    if result['skipped']:
+        try:send_message(uid,f"بعت أول 10 ملفات، وباقي {result['skipped']} ملف موجودين على اللاب في مجلد الحفظ.",token)
+        except Exception:pass
+    if not paths:
+        try:send_message(uid,'اكتمل التحميل على اللاب ✅',token)
+        except Exception:pass
+    return result
 def messages(uid,offset):
     token=secret('bot')
     if not uid.isdecimal() or not re.fullmatch(r'\d+:[\w-]+',token):raise ValueError('Telegram ID / token')

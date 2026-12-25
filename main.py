@@ -428,7 +428,11 @@ class Window(QMainWindow):
             self.polling=False
             offset,urls=d
             if self.bot.isChecked():
-                for u in urls:self.add(True,u)
+                for u in urls:
+                    if self.add(True,u):
+                        self.notifyBot('وصل الرابط ✅ بدأ التحميل على اللاب، وهبعتلك الملف هنا لما يخلص (لو حجمه لحد 50 MB).')
+                    else:
+                        self.notifyBot('الرابط ده موجود أصلًا في قائمة التحميل، مش هضيفه تاني.')
                 prefs.setValue('offset',offset)
         elif k=='boterr':
             self.polling=False
@@ -458,7 +462,9 @@ class Window(QMainWindow):
                         if j['state']==0:
                             j['at']=time.time()+20*j['tries']
                             j['detail']+=t(f" إعادة تلقائية ({j['tries']}/3) بعد {20*j['tries']} ثانية.",f" Retrying ({j['tries']}/3) in {20*j['tries']}s.")
-                        else:self.tray.showMessage(t('تعذّر التحميل','Failed'),summary)
+                        else:
+                            self.tray.showMessage(t('تعذّر التحميل','Failed'),summary)
+                            if j.get('remote'):self.notifyBot('تعذّر التحميل ❌ '+summary)
                     else:
                         partial=j.get('partial','')
                         if partial:
@@ -466,16 +472,19 @@ class Window(QMainWindow):
                             # queue as failed so Resume can fetch the rest.
                             j.update(state=4,error=partial,detail=t('اكتمل جزئيًا — ','Completed partially — ')+failure(partial,ar)[0]+t(' دوس استكمال لإكمال الباقي.',' Press Resume to fetch the rest.'))
                             self.tray.showMessage(t('اكتمل جزئيًا','Partially completed'),j['title'])
+                            if j.get('remote'):self.notifyBot('اكتمل التحميل جزئيًا ⚠️ اللي اتحمّل موجود على اللاب. دوس «استكمال» في البرنامج لإكمال الباقي، وبعدها هبعتلك الملف هنا.')
                         else:
                             detail=('100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
                             j.update(state=3,error='',detail=detail)
                             self.tray.showMessage(t('اكتمل التحميل','Completed'),j['title'])
+                            if j.get('remote'):self.deliverBot(j)
                 self.save(d)
                 self.refresh()
             elif j['state']==1:
                 if k=='partial':j['partial']=value
                 elif k=='file':
                     j['file']=value
+                    if value not in j.setdefault('files',[]):j['files'].append(value)
                     if self.drive.isChecked():self.queueUpload(value)
                 else:j[k]=value
     def queueUpload(self,path):
@@ -502,7 +511,10 @@ class Window(QMainWindow):
         clip='' if remote else self.clip.text().strip()
         if items and not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?(?:,[1-9]\d*(?:-[1-9]\d*)?)*',items):return self.note('1,3-6')
         if clip and (not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',clip) or clip[:8]>=clip[9:]):return self.note('00:00:10-00:01:30')
-        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt='MKV' if best else self.fmt.currentText(),height=0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1]),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip)
+        # Bot jobs download as MP4 (H.264/AAC preferred in engine.command)
+        # so the file sent back plays in Telegram/iPhone; manual Best
+        # quality stays MKV. Height 0 = best available.
+        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt='MP4' if remote else ('MKV' if best else self.fmt.currentText()),height=0 if best or remote or not self.quality.currentIndex() else int(self.quality.currentText()[:-1]),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip)
         if o['fmt'] in ('MP3','WAV','Photos'):o['height']=0
         if o['fmt']=='Photos' and (clip or items or o['all']):
             return self.note(t('ألغِ القص واختيار القائمة عند تحميل الصور','Clear clip and playlist options for photos'))
@@ -518,7 +530,7 @@ class Window(QMainWindow):
                 continue
             existing.add(key)
             i=next_id;next_id+=1
-            self.jobs[i]=dict(url=u,opts=dict(o),title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',tries=0,error='',partial='',silent=False)
+            self.jobs[i]=dict(url=u,opts=dict(o),title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',files=[],remote=bool(remote),tries=0,error='',partial='',silent=False)
             self.save(i,commit=False)
             added+=1
         if added:self.db.commit()
@@ -531,6 +543,22 @@ class Window(QMainWindow):
             if duplicate:message+=t(' • مكرر ',' • Duplicates ')+str(len(duplicate))
             if invalid:message+=t(' • روابط غير صالحة بقيت في الإدخال ',' • Invalid links left in input ')+str(len(invalid))
             self.note(message)
+        return added
+    def notifyBot(self,text):
+        # Status messages only for bot jobs, and only while Telegram is
+        # enabled; a missing/deleted token makes send_message a no-op.
+        if not self.bot.isChecked():return
+        uid=str(get('uid','') or '')
+        def run():
+            try:send_message(uid,text)
+            except Exception:pass
+        background(run)
+    def deliverBot(self,j):
+        if not self.bot.isChecked():return
+        uid=str(get('uid','') or '')
+        paths=list(j.get('files') or ([j['file']] if j.get('file') else []))
+        title=j.get('title','')
+        background(lambda:telegram_result(uid,paths,title))
     def tick(self):
         if self.bot.isChecked() and not self.polling and time.time()>self.nextPoll:
             self.polling=True

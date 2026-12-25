@@ -84,7 +84,8 @@ def normalize_job(raw,now=None):
     try:at=float(job.get('at'))
     except (TypeError,ValueError,OverflowError):at=time.time() if now is None else now
     if not math.isfinite(at) or not 0<=at<=4102444800:at=time.time() if now is None else now
-    return dict(url=job['url'],opts=defaults,title=str(job.get('title') or job['url']),state=state,at=at,detail=str(job.get('detail') or ''),file=str(job.get('file') or ''),tries=safe_int(job.get('tries'),0,0,99),error=str(job.get('error') or ''),silent=bool(job.get('silent')),partial=str(job.get('partial') or ''))
+    files=[str(x) for x in job.get('files') if isinstance(x,str) and x][:50] if isinstance(job.get('files'),list) else []
+    return dict(url=job['url'],opts=defaults,title=str(job.get('title') or job['url']),state=state,at=at,detail=str(job.get('detail') or ''),file=str(job.get('file') or ''),files=files,remote=bool(job.get('remote')),tries=safe_int(job.get('tries'),0,0,99),error=str(job.get('error') or ''),silent=bool(job.get('silent')),partial=str(job.get('partial') or ''))
 
 def verify_media(file,fmt):
     path=Path(file)
@@ -204,7 +205,12 @@ def command(u,o,variant=0):
         f='bv*'+filt+'+ba/b'+filt+'/bv'+filt
         if h:f+='/bv*+ba/b/bv'
         if fmt=='MP4':
-            f='bv[ext=mp4]'+filt+'+ba[ext=m4a]/b[ext=mp4]'+filt+'/'+f
+            # Prefer H.264 + AAC inside MP4 so the file plays in Telegram
+            # and on iPhone; fall back to any MP4, then to any container
+            # remuxed to MP4, rather than failing.
+            f=('bv[ext=mp4][vcodec^=avc1]'+filt+'+ba[ext=m4a][acodec^=mp4a]'
+               '/bv[ext=mp4][vcodec^=avc1]'+filt+'+ba[ext=m4a]'
+               '/bv[ext=mp4]'+filt+'+ba[ext=m4a]/b[ext=mp4]'+filt+'/'+f)
         if fmt=='WEBM':
             f='bv[ext=webm]'+filt+'+ba[ext=webm]/b[ext=webm]'+filt+'/bv[ext=webm]'+filt+'/'+f
         sort='res,fps,hdr,br' if not h else f'height~{h},fps,hdr,br'
